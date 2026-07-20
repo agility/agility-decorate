@@ -1,0 +1,69 @@
+import { j } from "./parser.js";
+function buildBooleanAttribute(name) {
+    return j.jsxAttribute(j.jsxIdentifier(name));
+}
+function buildStringAttribute(name, value) {
+    return j.jsxAttribute(j.jsxIdentifier(name), j.stringLiteral(value));
+}
+/** `expressionSource` is arbitrary JS source text (e.g. "contentID" or "dynamicPageItem.contentID") - parse it as an expression rather than assuming a bare identifier. */
+function buildExpressionAttribute(name, expressionSource) {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const statement = j(expressionSource).find(j.ExpressionStatement).get(0).node;
+    return j.jsxAttribute(j.jsxIdentifier(name), j.jsxExpressionContainer(statement.expression));
+}
+/**
+ * Mutates the AST nodes referenced by `analysis` in place (adding data-agility-*
+ * JSX attributes) and returns the count of attributes actually added.
+ *
+ * Safe to call multiple times on the same analysis - already-decorated fields and
+ * component roots are skipped upstream in analyze.ts, so this is idempotent at the
+ * file level as long as the file is re-analyzed between runs.
+ */
+export function applyDecorations(analysis) {
+    let componentAttributesAdded = 0;
+    let fieldAttributesAdded = 0;
+    if (analysis.contentIdBinding) {
+        for (const root of analysis.componentRoots) {
+            if (root.alreadyDecorated)
+                continue;
+            const openingElement = root.path.node.openingElement;
+            openingElement.attributes.push(buildExpressionAttribute("data-agility-component", analysis.contentIdBinding.expression));
+            componentAttributesAdded++;
+        }
+    }
+    for (const field of analysis.fields) {
+        if (field.status !== "placed" || !field.targetPath)
+            continue;
+        const openingElement = field.targetPath.node.openingElement;
+        const alreadyHasField = openingElement.attributes.some(
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        (a) => a.type === "JSXAttribute" && a.name?.name === "data-agility-field");
+        if (alreadyHasField)
+            continue;
+        openingElement.attributes.push(buildStringAttribute("data-agility-field", field.fieldName));
+        if (field.isHtml) {
+            openingElement.attributes.push(buildBooleanAttribute("data-agility-html"));
+        }
+        fieldAttributesAdded++;
+    }
+    return { componentAttributesAdded, fieldAttributesAdded };
+}
+/**
+ * Applies decorations to the analysis's own AST and prints it back to source.
+ *
+ * Deliberately calls toSource() with no print options. Passing explicit
+ * tabWidth/useTabs (even to match the file's own style) causes recast to fall back
+ * to reprinting the *entire* file with the generic printer instead of patching only
+ * the touched nodes - confirmed by testing against this tool's own reference
+ * fixture. The no-options default keeps recast's incremental patching intact, at
+ * the cost of the reprinted attribute list on a touched tag sometimes using
+ * recast's default (space-indented) style even in a tab-indented file - a cosmetic
+ * gap, not a correctness one, and one `prettier --write` on the result erases.
+ */
+export function decorateSource(analysis) {
+    const counts = applyDecorations(analysis);
+    if (!analysis.rootCollection)
+        return { source: "", ...counts };
+    return { source: analysis.rootCollection.toSource(), ...counts };
+}
+//# sourceMappingURL=transform.js.map

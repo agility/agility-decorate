@@ -120,4 +120,11 @@ placement it isn't sure about.
 ```bash
 npm test        # vitest
 npm run typecheck
+npm run build   # compiles src/ to dist/
 ```
+
+`dist/` is committed, not built on install - `npm install -g github:...` doesn't
+reliably install devDependencies before running lifecycle scripts, so a
+build-on-install step can't be trusted for a global git install. **After
+changing anything in `src/`, run `npm run build` and commit the updated
+`dist/` before pushing.**
