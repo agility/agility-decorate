@@ -1,6 +1,6 @@
 {
 	"name": "@agility/decorate",
-	"version": "0.1.0",
+	"version": "0.1.0-beta.1",
 	"description": "Auto-decorate Agility CMS Next.js sites with data-agility-* Web Studio attributes.",
 	"license": "MIT",
 	"repository": {
@@ -12,14 +12,17 @@
 	},
 	"homepage": "https://github.com/agility/agility-decorate#readme",
 	"type": "module",
+	"publishConfig": {
+		"access": "public"
+	},
 	"bin": {
-		"ag-decor": "./dist/cli.js"
+		"ag-decor": "dist/cli.js"
 	},
 	"files": [
 		"dist"
 	],
 	"scripts": {
-		"build": "tsc -p tsconfig.build.json",
+		"build": "tsc -p tsconfig.build.json && chmod +x dist/cli.js",
 		"dev": "tsx src/cli.ts",
 		"test": "vitest run",
 		"typecheck": "tsc -p tsconfig.json --noEmit"
