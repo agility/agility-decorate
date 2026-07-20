@@ -1,0 +1,223 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { analyzeComponentFile } from "../src/analyze.js";
+import { writeTempComponent } from "./test-utils.js";
+
+let cleanup: (() => void) | null = null;
+afterEach(() => {
+	cleanup?.();
+	cleanup = null;
+});
+
+function analyze(source: string) {
+	const temp = writeTempComponent(source);
+	cleanup = temp.cleanup;
+	return analyzeComponentFile(temp.filePath, "TestModule");
+}
+
+function tagName(path: any): string {
+	return path.node.openingElement.name.name;
+}
+
+function attrValue(path: any, attrName: string): string | undefined {
+	const attr = path.node.openingElement.attributes.find((a: any) => a.name?.name === attrName);
+	return attr?.value?.value;
+}
+
+// getContentItem must be resolved through a real import - the detector matches the call
+// by its imported local name, not by literal text - so every snippet using it needs this.
+const IMPORT_GET_CONTENT_ITEM = `import { getContentItem } from "lib/cms/getContentItem"`;
+
+describe("unloaded-getContentItem pattern", () => {
+	it("detects the pattern and places a directly-rendered field", () => {
+		const analysis = analyze(`
+			import { UnloadedModuleProps } from "@agility/nextjs"
+			import { getContentItem } from "lib/cms/getContentItem"
+
+			const Heading = async ({ module, languageCode }: UnloadedModuleProps) => {
+				const { fields, contentID } = await getContentItem({ contentID: module.contentid, languageCode })
+				return (
+					<div data-testid="root">
+						<h1>{fields.title}</h1>
+					</div>
+				)
+			}
+			export default Heading
+		`);
+
+		expect(analysis.parseError).toBeUndefined();
+		expect(analysis.bindingPattern).toBe("unloaded-getContentItem");
+		expect(analysis.contentIdBinding?.localName).toBe("contentID");
+		expect(analysis.componentRoots).toHaveLength(1);
+
+		const title = analysis.fields.find((f) => f.fieldName === "title");
+		expect(title?.status).toBe("placed");
+		expect(tagName(title!.targetPath)).toBe("h1");
+	});
+
+	it("does not mistake the fields/contentID container names for field values", () => {
+		// This is the shorthand-destructure bug: `{ fields, contentID }` must not itself
+		// produce a bogus "fields" or "contentID" field usage.
+		const analysis = analyze(`
+			${IMPORT_GET_CONTENT_ITEM}
+			const X = async ({ module }: UnloadedModuleProps) => {
+				const { fields, contentID } = await getContentItem({ contentID: module.contentid })
+				return <div><h1>{fields.title}</h1></div>
+			}
+		`);
+
+		expect(analysis.fields.map((f) => f.fieldName)).not.toContain("fields");
+		expect(analysis.fields.map((f) => f.fieldName)).not.toContain("contentID");
+	});
+});
+
+describe("dynamicPageItem pattern", () => {
+	it("detects the pattern, places fields, and excludes an early-return guard from component roots", () => {
+		const analysis = analyze(`
+			const PostDetails = async ({ dynamicPageItem }: UnloadedModuleProps) => {
+				if (!dynamicPageItem) {
+					return <div>Not found</div>
+				}
+				const post = dynamicPageItem.fields
+				const contentID = dynamicPageItem.contentID
+				return (
+					<div className="outer-root">
+						<h1>{post.title}</h1>
+					</div>
+				)
+			}
+		`);
+
+		expect(analysis.bindingPattern).toBe("dynamicPageItem");
+		// Only the second return is a valid root - contentID isn't declared yet at the first.
+		expect(analysis.componentRoots).toHaveLength(1);
+		expect(attrValue(analysis.componentRoots[0].path, "className")).toBe("outer-root");
+
+		const title = analysis.fields.find((f) => f.fieldName === "title");
+		expect(title?.status).toBe("placed");
+	});
+});
+
+describe("field usage classification", () => {
+	it("treats a guard reference as not-rendered but the inner usage as placeable", () => {
+		const analysis = analyze(`
+			${IMPORT_GET_CONTENT_ITEM}
+			const X = async ({ module }: UnloadedModuleProps) => {
+				const { fields, contentID } = await getContentItem({ contentID: module.contentid })
+				return (
+					<div>
+						{fields.tagline && (
+							<div>{fields.tagline}</div>
+						)}
+					</div>
+				)
+			}
+		`);
+
+		const tagline = analysis.fields.find((f) => f.fieldName === "tagline");
+		expect(tagline?.status).toBe("placed");
+	});
+
+	it("marks a field unresolved when only ever used as a guard/condition", () => {
+		const analysis = analyze(`
+			${IMPORT_GET_CONTENT_ITEM}
+			const X = async ({ module }: UnloadedModuleProps) => {
+				const { fields, contentID } = await getContentItem({ contentID: module.contentid })
+				const label = fields.imagePosition != "right" ? "left" : "right"
+				return <div>{label}</div>
+			}
+		`);
+
+		const imagePosition = analysis.fields.find((f) => f.fieldName === "imagePosition");
+		expect(imagePosition?.status).toBe("unresolved");
+	});
+
+	it("marks a field unresolved when its value is forwarded through a helper function", () => {
+		const analysis = analyze(`
+			${IMPORT_GET_CONTENT_ITEM}
+			const X = async ({ module }: UnloadedModuleProps) => {
+				const { fields, contentID } = await getContentItem({ contentID: module.contentid })
+				const renderLink = (href) => <a href={href}>go</a>
+				return <div>{fields.link && renderLink(fields.link.href)}</div>
+			}
+		`);
+
+		const link = analysis.fields.find((f) => f.fieldName === "link");
+		expect(link?.status).toBe("unresolved");
+		expect(link?.reason).toMatch(/renderLink/);
+	});
+
+	it("recognizes renderHTML as a passthrough and flags the field as html", () => {
+		const analysis = analyze(`
+			import { renderHTML } from "@agility/nextjs"
+			${IMPORT_GET_CONTENT_ITEM}
+			const X = async ({ module }: UnloadedModuleProps) => {
+				const { fields, contentID } = await getContentItem({ contentID: module.contentid })
+				return <div dangerouslySetInnerHTML={renderHTML(fields.body)} />
+			}
+		`);
+
+		const body = analysis.fields.find((f) => f.fieldName === "body");
+		expect(body?.status).toBe("placed");
+		expect(body?.isHtml).toBe(true);
+	});
+
+	it("places a field used in multiple branches on their lowest common ancestor", () => {
+		const analysis = analyze(`
+			${IMPORT_GET_CONTENT_ITEM}
+			const X = async ({ module }: UnloadedModuleProps) => {
+				const { fields, contentID } = await getContentItem({ contentID: module.contentid })
+				return (
+					<div className="wrapper">
+						{fields.cond ? (
+							<span>{fields.image}</span>
+						) : (
+							<em>{fields.image}</em>
+						)}
+					</div>
+				)
+			}
+		`);
+
+		const image = analysis.fields.find((f) => f.fieldName === "image");
+		expect(image?.status).toBe("placed");
+		expect(attrValue(image!.targetPath, "className")).toBe("wrapper");
+	});
+});
+
+describe("component root detection", () => {
+	it("ignores return statements belonging to a nested helper function", () => {
+		const analysis = analyze(`
+			${IMPORT_GET_CONTENT_ITEM}
+			const X = async ({ module }: UnloadedModuleProps) => {
+				const { fields, contentID } = await getContentItem({ contentID: module.contentid })
+				const helper = () => {
+					return <span className="helper-span">helper</span>
+				}
+				return <div className="outer-root">{helper()}</div>
+			}
+		`);
+
+		expect(analysis.componentRoots).toHaveLength(1);
+		expect(attrValue(analysis.componentRoots[0].path, "className")).toBe("outer-root");
+	});
+});
+
+describe("idempotency", () => {
+	it("recognizes an already-decorated root and field instead of re-placing them", () => {
+		const analysis = analyze(`
+			${IMPORT_GET_CONTENT_ITEM}
+			const X = async ({ module }: UnloadedModuleProps) => {
+				const { fields, contentID } = await getContentItem({ contentID: module.contentid })
+				return (
+					<div data-agility-component={contentID}>
+						<h1 data-agility-field="title">{fields.title}</h1>
+					</div>
+				)
+			}
+		`);
+
+		expect(analysis.componentRoots[0].alreadyDecorated).toBe(true);
+		const title = analysis.fields.find((f) => f.fieldName === "title");
+		expect(title?.status).toBe("already-decorated");
+	});
+});

@@ -1,0 +1,106 @@
+# agility-decorate
+
+Automatically decorate an Agility CMS Next.js site with the `data-agility-*`
+attributes the [Web Studio SDK](https://github.com/agility/web-studio-sdk) uses
+for visual editing (component/field outlines, click-to-edit, live preview),
+without hand-writing them.
+
+Web Studio's live-editing experience depends on components carrying
+`data-agility-component` / `data-agility-field` attributes. Today that means a
+developer manually adds them to every field in every component. This tool
+statically analyzes a site's component source, figures out which JSX element
+renders which CMS field, and writes the attributes in for you.
+
+It's a pure static analyzer - no LLM calls, no network access, no telemetry.
+Everything it decides comes from parsing your own source with
+[jscodeshift](https://github.com/facebook/jscodeshift)/recast, and every write
+is checked by a verifier before it lands (see [How it works](#how-it-works)).
+
+## Install
+
+```bash
+git clone https://github.com/agility/agility-decorate.git
+cd agility-decorate
+npm install
+```
+
+There's no build step for day-to-day use - the CLI runs directly via `tsx`.
+
+## Usage
+
+Every command takes `--registry`, pointing at the file passed to
+`ContentZone`'s `getModule` prop (e.g. `components/agility-components/index.ts`).
+That's how the tool discovers which component maps to which file.
+
+```bash
+# Read-only survey: what's decoratable, what's already decorated, what's ambiguous.
+npx tsx src/cli.ts map --registry /path/to/site/components/agility-components/index.ts
+
+# Dry run: does everything `apply --write` would, including generating and
+# verifying the decorated source, but doesn't touch disk.
+npx tsx src/cli.ts apply --registry /path/to/site/components/agility-components/index.ts
+
+# Actually write the attributes.
+npx tsx src/cli.ts apply --registry /path/to/site/components/agility-components/index.ts --write
+
+# CI gate: exits non-zero if anything resolvable is left undecorated.
+npx tsx src/cli.ts check --registry /path/to/site/components/agility-components/index.ts
+```
+
+Always review with `git diff` after `--write` before committing, on a clean
+working tree so you have an easy way back out.
+
+### Reading the report
+
+Each component gets a **binding pattern** - which content-fetching convention
+the analyzer recognized:
+
+- `unloaded-getContentItem` - `const {fields, contentID} = await getContentItem({contentID: module.contentid, ...})`
+- `loaded-module` - fields already resolved directly on the `module` prop
+- `dynamicPageItem` - the component receives `dynamicPageItem` instead of `module` (dynamic page templates)
+- `none` - no recognized pattern; nothing gets tracked for this file
+
+Each field is one of:
+
+- **placed / decoratable** - resolved to exactly one render location
+- **already decorated** - a `data-agility-field` for it already exists somewhere in the file; left untouched
+- **unresolved** - couldn't confidently place it (used only in a guard, forwarded through a helper function, etc.), reported with a specific reason and file:line
+
+Unresolved fields are the honest residue - the tool will never guess a
+placement it isn't sure about.
+
+## How it works
+
+1. **Registry parsing** - resolves each registered module name to its component file.
+2. **Binding analysis** - detects which local variables refer to the module's
+   fields object vs. its contentID, for each of the three patterns above.
+3. **Usage classification** - finds every reference to a tracked field and
+   classifies it as directly rendered, a truthiness guard (`field && ...`,
+   ignored), or indirect (passed as an argument to some other function,
+   unresolved). A field rendered in multiple places gets its lowest common
+   ancestor element as the target.
+4. **Verification** - before any file is written, the edited AST is diffed
+   against the original with everything except `data-agility-*` attributes
+   stripped from both sides; if anything else changed, the write is aborted
+   for that file. This is what makes the tool safe to trust on nondeterministic
+   or unfamiliar code.
+
+## Known limitations
+
+- **Absolute-style imports aren't resolved.** If your registry imports a
+  component via a `tsconfig` path alias (`import { Foo } from "components/Foo"`
+  rather than `"./Foo"`), that module is reported as unresolved rather than
+  silently skipped.
+- **Cosmetic reformatting.** When recast has to reprint a tag whose attribute
+  list changed shape, it uses its own default print style for that tag rather
+  than matching the surrounding file's indentation. Content is unaffected
+  (the verifier guarantees that) - it's a `prettier --write` away from clean.
+- **One registry per run.** Sites with more than one module registry need one
+  invocation per registry.
+
+## Development
+
+```bash
+npm test        # vitest
+npm run typecheck
+```

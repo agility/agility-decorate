@@ -1,0 +1,46 @@
+{
+	"name": "@agility/decorate",
+	"version": "0.1.0",
+	"private": true,
+	"description": "Auto-decorate Agility CMS Next.js sites with data-agility-* Web Studio attributes.",
+	"license": "MIT",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/agility/agility-decorate.git"
+	},
+	"bugs": {
+		"url": "https://github.com/agility/agility-decorate/issues"
+	},
+	"homepage": "https://github.com/agility/agility-decorate#readme",
+	"type": "module",
+	"bin": {
+		"agility-decorate": "./bin/agility-decorate.js"
+	},
+	"scripts": {
+		"build": "tsc -p tsconfig.json",
+		"dev": "tsx src/cli.ts",
+		"test": "vitest run",
+		"typecheck": "tsc -p tsconfig.json --noEmit"
+	},
+	"dependencies": {
+		"@babel/parser": "^7.25.0",
+		"@babel/traverse": "^7.25.0",
+		"@babel/types": "^7.25.0",
+		"ast-types": "^0.16.1",
+		"commander": "^12.1.0",
+		"fast-glob": "^3.3.2",
+		"jscodeshift": "^17.1.1",
+		"recast": "^0.23.9"
+	},
+	"devDependencies": {
+		"@types/babel__traverse": "^7.20.6",
+		"@types/jscodeshift": "^0.11.11",
+		"@types/node": "^22.7.5",
+		"tsx": "^4.19.1",
+		"typescript": "^5.6.3",
+		"vitest": "^2.1.2"
+	},
+	"engines": {
+		"node": ">=18"
+	}
+}

@@ -1,0 +1,83 @@
+// ast-types NodePaths are untyped across jscodeshift's public API, so we deliberately
+// use `any` for path references rather than fighting the ambient types.
+
+export type BindingKind = "fieldsObject" | "fieldValue" | "contentID";
+
+export interface FieldsObjectBinding {
+	kind: "fieldsObject";
+	localName: string;
+}
+
+export interface FieldValueBinding {
+	kind: "fieldValue";
+	localName: string;
+	fieldName: string;
+}
+
+export interface ContentIdBinding {
+	kind: "contentID";
+	localName: string;
+	/** Source text to place inside data-agility-component={...} */
+	expression: string;
+	/** Line the binding's declaring statement ends on - return statements before this line don't have it in scope. */
+	declaredAtLine?: number;
+}
+
+export type Binding = FieldsObjectBinding | FieldValueBinding | ContentIdBinding;
+
+export type BindingPattern =
+	| "unloaded-getContentItem"
+	| "loaded-module"
+	| "dynamicPageItem"
+	| "none";
+
+export type RenderClass = "render" | "guard" | "indirect";
+
+export interface FieldUsage {
+	fieldName: string;
+	renderClass: RenderClass;
+	line: number;
+	column: number;
+	reason?: string;
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any
+	path: any;
+}
+
+export type PlacementStatus = "placed" | "unresolved" | "already-decorated";
+
+export interface FieldPlacement {
+	fieldName: string;
+	status: PlacementStatus;
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any
+	targetPath?: any;
+	isHtml?: boolean;
+	reason?: string;
+	usages: FieldUsage[];
+	knownField: boolean;
+}
+
+export interface ComponentRoot {
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any
+	path: any;
+	alreadyDecorated: boolean;
+}
+
+export interface ComponentAnalysis {
+	filePath: string;
+	moduleName?: string;
+	bindingPattern: BindingPattern;
+	contentIdBinding?: ContentIdBinding;
+	componentRoots: ComponentRoot[];
+	fields: FieldPlacement[];
+	schemaFieldNames: string[] | null;
+	parseError?: string;
+	/** The jscodeshift Collection the analysis paths were derived from - needed to print mutations back to source. */
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any
+	rootCollection?: any;
+}
+
+export interface RegistryEntry {
+	moduleName: string;
+	filePath: string | null;
+	importSource: string;
+}
