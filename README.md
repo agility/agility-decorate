@@ -18,13 +18,30 @@ is checked by a verifier before it lands (see [How it works](#how-it-works)).
 
 ## Install
 
+As a global command (`ag-decor`), installed straight from GitHub - no npm
+registry publish required:
+
+```bash
+npm install -g github:agility/agility-decorate
+```
+
+Or, once published to the npm registry:
+
+```bash
+npm install -g @agility/decorate
+```
+
+Either way, `npm install` triggers a build (`prepare` script) that compiles the
+TypeScript to `dist/` and wires up the `ag-decor` binary.
+
+To work on the tool itself instead of just using it:
+
 ```bash
 git clone https://github.com/agility/agility-decorate.git
 cd agility-decorate
 npm install
+npx tsx src/cli.ts <command>   # runs the CLI straight from source, no build needed
 ```
-
-There's no build step for day-to-day use - the CLI runs directly via `tsx`.
 
 ## Usage
 
@@ -34,17 +51,17 @@ That's how the tool discovers which component maps to which file.
 
 ```bash
 # Read-only survey: what's decoratable, what's already decorated, what's ambiguous.
-npx tsx src/cli.ts map --registry /path/to/site/components/agility-components/index.ts
+ag-decor map --registry /path/to/site/components/agility-components/index.ts
 
 # Dry run: does everything `apply --write` would, including generating and
 # verifying the decorated source, but doesn't touch disk.
-npx tsx src/cli.ts apply --registry /path/to/site/components/agility-components/index.ts
+ag-decor apply --registry /path/to/site/components/agility-components/index.ts
 
 # Actually write the attributes.
-npx tsx src/cli.ts apply --registry /path/to/site/components/agility-components/index.ts --write
+ag-decor apply --registry /path/to/site/components/agility-components/index.ts --write
 
 # CI gate: exits non-zero if anything resolvable is left undecorated.
-npx tsx src/cli.ts check --registry /path/to/site/components/agility-components/index.ts
+ag-decor check --registry /path/to/site/components/agility-components/index.ts
 ```
 
 Always review with `git diff` after `--write` before committing, on a clean
