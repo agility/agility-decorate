@@ -48,8 +48,9 @@ export type PlacementStatus = "placed" | "unresolved" | "already-decorated";
 export interface FieldPlacement {
 	fieldName: string;
 	status: PlacementStatus;
+	/** Usually one element; more than one when mutually-exclusive branches (e.g. a ternary) each get their own copy of the attribute. */
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
-	targetPath?: any;
+	targetPaths?: any[];
 	isHtml?: boolean;
 	reason?: string;
 	usages: FieldUsage[];

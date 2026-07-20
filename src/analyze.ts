@@ -330,6 +330,57 @@ function lowestCommonAncestor(paths: any[]): any {
 	return candidate ?? null;
 }
 
+/**
+ * If `paths` diverge at a shared ConditionalExpression - one group under the
+ * consequent, another under the alternate - the branches are mutually exclusive at
+ * runtime (only one ever renders), so each branch can safely carry its own copy of the
+ * field's attribute instead of forcing a single shared ancestor. This is both more
+ * precise (each target is the tightest element that already wraps just this field) and
+ * safer (it can't accidentally swallow sibling content the way climbing above the
+ * ternary could). Returns null when the paths don't split this cleanly along one
+ * ternary - the caller falls back to a single merged ancestor.
+ */
+function splitByConditionalBranches(paths: any[]): any[] | null {
+	if (paths.length < 2) return null;
+	const chains = paths.map(ancestorChain);
+	let i = 0;
+	while (chains.every((c) => c[i] && c[i].node === chains[0][i].node)) i++;
+
+	const branchPoint = chains[0][i - 1]?.node;
+	if (!branchPoint || branchPoint.type !== "ConditionalExpression") return null;
+
+	const consequentGroup: any[] = [];
+	const alternateGroup: any[] = [];
+	for (let p = 0; p < paths.length; p++) {
+		const divergentNode = chains[p][i]?.node;
+		if (divergentNode === branchPoint.consequent) consequentGroup.push(paths[p]);
+		else if (divergentNode === branchPoint.alternate) alternateGroup.push(paths[p]);
+		else return null; // diverges somewhere other than this ternary's two branches
+	}
+	if (consequentGroup.length === 0 || alternateGroup.length === 0) return null;
+
+	const targets = [lowestCommonAncestor(consequentGroup), lowestCommonAncestor(alternateGroup)];
+	return targets.every(Boolean) ? targets : null;
+}
+
+/**
+ * True if some *other* field's render usage lives inside `targetNode`. A field rendered
+ * in multiple places gets a shared ancestor as one of its targets when the render sites
+ * don't split cleanly into mutually-exclusive branches - but if that ancestor also
+ * wraps a sibling field's rendered content (e.g. a `description` paragraph next to the
+ * ternary), tagging it would make editing this field overwrite the sibling's DOM too.
+ * Safer to leave it unresolved.
+ */
+function ancestorSwallowsOtherField(targetNode: any, fieldName: string, usagesByField: Map<string, FieldUsage[]>): boolean {
+	for (const [otherFieldName, usages] of usagesByField) {
+		if (otherFieldName === fieldName) continue;
+		for (const usage of usages) {
+			if (usage.renderClass === "render" && usage.path && isWithin(usage.path, targetNode)) return true;
+		}
+	}
+	return false;
+}
+
 const FUNCTION_NODE_TYPES = new Set(["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"]);
 
 /** The nearest enclosing function of `path`, walking upward (stops at the first function boundary). */
@@ -553,11 +604,25 @@ export function analyzeComponentFile(filePath: string, moduleName?: string): Com
 			fields.push({ fieldName, status: "unresolved", reason: "field is only referenced in guards/conditions, never directly rendered", usages, knownField });
 		} else {
 			const isHtml = usages.some((u) => u.reason === "html");
-			const target = lowestCommonAncestor(renderUsages.map((u) => u.path));
-			if (!target) {
+			const renderPaths = renderUsages.map((u) => u.path);
+			let targets = splitByConditionalBranches(renderPaths);
+			if (!targets) {
+				const merged = lowestCommonAncestor(renderPaths);
+				targets = merged ? [merged] : [];
+			}
+
+			if (targets.length === 0) {
 				fields.push({ fieldName, status: "unresolved", reason: "rendered in multiple places with no common enclosing element", usages, knownField });
+			} else if (targets.some((t) => ancestorSwallowsOtherField(t.node, fieldName, usagesByField))) {
+				fields.push({
+					fieldName,
+					status: "unresolved",
+					reason: "rendered in multiple places, but a shared enclosing element also wraps another field's rendered content",
+					usages,
+					knownField,
+				});
 			} else {
-				fields.push({ fieldName, status: "placed", targetPath: target, isHtml, usages, knownField });
+				fields.push({ fieldName, status: "placed", targetPaths: targets, isHtml, usages, knownField });
 			}
 		}
 	}

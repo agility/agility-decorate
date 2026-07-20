@@ -32,19 +32,21 @@ export function applyDecorations(analysis) {
         }
     }
     for (const field of analysis.fields) {
-        if (field.status !== "placed" || !field.targetPath)
+        if (field.status !== "placed" || !field.targetPaths?.length)
             continue;
-        const openingElement = field.targetPath.node.openingElement;
-        const alreadyHasField = openingElement.attributes.some(
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        (a) => a.type === "JSXAttribute" && a.name?.name === "data-agility-field");
-        if (alreadyHasField)
-            continue;
-        openingElement.attributes.push(buildStringAttribute("data-agility-field", field.fieldName));
-        if (field.isHtml) {
-            openingElement.attributes.push(buildBooleanAttribute("data-agility-html"));
+        for (const targetPath of field.targetPaths) {
+            const openingElement = targetPath.node.openingElement;
+            const alreadyHasField = openingElement.attributes.some(
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            (a) => a.type === "JSXAttribute" && a.name?.name === "data-agility-field");
+            if (alreadyHasField)
+                continue;
+            openingElement.attributes.push(buildStringAttribute("data-agility-field", field.fieldName));
+            if (field.isHtml) {
+                openingElement.attributes.push(buildBooleanAttribute("data-agility-html"));
+            }
+            fieldAttributesAdded++;
         }
-        fieldAttributesAdded++;
     }
     return { componentAttributesAdded, fieldAttributesAdded };
 }

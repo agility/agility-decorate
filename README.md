@@ -94,8 +94,11 @@ placement it isn't sure about.
 3. **Usage classification** - finds every reference to a tracked field and
    classifies it as directly rendered, a truthiness guard (`field && ...`,
    ignored), or indirect (passed as an argument to some other function,
-   unresolved). A field rendered in multiple places gets its lowest common
-   ancestor element as the target.
+   unresolved). A field rendered in multiple mutually-exclusive branches (e.g.
+   a ternary) gets each branch's own element tagged; otherwise it gets its
+   lowest common ancestor element as the target, unless that ancestor also
+   wraps another field's rendered content, in which case it's left unresolved
+   rather than risk one field's edits clobbering another's.
 4. **Verification** - before any file is written, the edited AST is diffed
    against the original with everything except `data-agility-*` attributes
    stripped from both sides; if anything else changed, the write is aborted

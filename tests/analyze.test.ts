@@ -51,7 +51,7 @@ describe("unloaded-getContentItem pattern", () => {
 
 		const title = analysis.fields.find((f) => f.fieldName === "title");
 		expect(title?.status).toBe("placed");
-		expect(tagName(title!.targetPath)).toBe("h1");
+		expect(tagName(title!.targetPaths![0])).toBe("h1");
 	});
 
 	it("does not mistake the fields/contentID container names for field values", () => {
@@ -161,7 +161,7 @@ describe("field usage classification", () => {
 		expect(body?.isHtml).toBe(true);
 	});
 
-	it("places a field used in multiple branches on their lowest common ancestor", () => {
+	it("places a field used in mutually-exclusive ternary branches on each branch's own element", () => {
 		const analysis = analyze(`
 			${IMPORT_GET_CONTENT_ITEM}
 			const X = async ({ module }: UnloadedModuleProps) => {
@@ -180,7 +180,67 @@ describe("field usage classification", () => {
 
 		const image = analysis.fields.find((f) => f.fieldName === "image");
 		expect(image?.status).toBe("placed");
-		expect(attrValue(image!.targetPath, "className")).toBe("wrapper");
+		expect(image!.targetPaths).toHaveLength(2);
+		expect(image!.targetPaths!.map(tagName).sort()).toEqual(["em", "span"]);
+	});
+
+	it("places a field used in mutually-exclusive ternary branches even when a sibling field sits alongside them", () => {
+		// Regression test: this exact shape (same field, two branches of one component's
+		// worth of ternary, unrelated sibling field alongside) used to get merged onto the
+		// wrapping <div>, which also contains the sibling <p> - editing "heading" in Web
+		// Studio would then wipe out the description's DOM too.
+		const analysis = analyze(`
+			${IMPORT_GET_CONTENT_ITEM}
+			const X = async ({ module }: UnloadedModuleProps) => {
+				const { fields, contentID } = await getContentItem({ contentID: module.contentid })
+				return (
+					<div className="wrapper">
+						{fields.cond ? (
+							<Fancy heading={fields.heading} />
+						) : (
+							<h1>{fields.heading}</h1>
+						)}
+						<p>{fields.description}</p>
+					</div>
+				)
+			}
+		`);
+
+		const heading = analysis.fields.find((f) => f.fieldName === "heading");
+		expect(heading?.status).toBe("placed");
+		expect(heading!.targetPaths).toHaveLength(2);
+		expect(heading!.targetPaths!.map(tagName).sort()).toEqual(["Fancy", "h1"]);
+
+		const description = analysis.fields.find((f) => f.fieldName === "description");
+		expect(description?.status).toBe("placed");
+		expect(tagName(description!.targetPaths![0])).toBe("p");
+	});
+
+	it("leaves a field unresolved when its two unconditional render sites share an ancestor that also wraps a sibling field", () => {
+		// Unlike the ternary cases above, these two usages aren't mutually exclusive -
+		// both render every time - so there's no safe way to avoid merging onto a shared
+		// ancestor, and that ancestor also contains the sibling `description` field.
+		const analysis = analyze(`
+			${IMPORT_GET_CONTENT_ITEM}
+			const X = async ({ module }: UnloadedModuleProps) => {
+				const { fields, contentID } = await getContentItem({ contentID: module.contentid })
+				return (
+					<div className="wrapper">
+						<span>{fields.heading}</span>
+						<em>{fields.heading}</em>
+						<p>{fields.description}</p>
+					</div>
+				)
+			}
+		`);
+
+		const heading = analysis.fields.find((f) => f.fieldName === "heading");
+		expect(heading?.status).toBe("unresolved");
+		expect(heading?.reason).toMatch(/wraps another field/);
+
+		const description = analysis.fields.find((f) => f.fieldName === "description");
+		expect(description?.status).toBe("placed");
+		expect(tagName(description!.targetPaths![0])).toBe("p");
 	});
 });
 
