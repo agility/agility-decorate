@@ -68,6 +68,55 @@ describe("unloaded-getContentItem pattern", () => {
 		expect(analysis.fields.map((f) => f.fieldName)).not.toContain("fields");
 		expect(analysis.fields.map((f) => f.fieldName)).not.toContain("contentID");
 	});
+
+	it("detects the pattern when fields/contentID are destructured later from an intermediate variable", () => {
+		// Common shape when the caller needs to null-check the whole result first:
+		// `const result = await getContentItem(...)`, `if (!result) return null`, *then*
+		// `const {fields, contentID} = result`. The direct single-statement destructure
+		// isn't the only valid shape.
+		const analysis = analyze(`
+			${IMPORT_GET_CONTENT_ITEM}
+			const X = async ({ module }: UnloadedModuleProps) => {
+				const componentItem = await getContentItem({ contentID: module.contentid })
+				if (!componentItem) return null
+				const { fields, contentID } = componentItem
+				return <div><h1>{fields.title}</h1></div>
+			}
+		`);
+
+		expect(analysis.bindingPattern).toBe("unloaded-getContentItem");
+		expect(analysis.contentIdBinding?.localName).toBe("contentID");
+
+		const title = analysis.fields.find((f) => f.fieldName === "title");
+		expect(title?.status).toBe("placed");
+		expect(tagName(title!.targetPaths![0])).toBe("h1");
+	});
+
+	it("tracks fields destructured individually out of the fields object in a later statement", () => {
+		// `const { title } = fields` used as a bare identifier afterwards, rather than
+		// referencing `fields.title` directly.
+		const analysis = analyze(`
+			${IMPORT_GET_CONTENT_ITEM}
+			const X = async ({ module }: UnloadedModuleProps) => {
+				const { fields, contentID } = await getContentItem({ contentID: module.contentid })
+				const { title, description } = fields
+				return (
+					<div>
+						<h1>{title}</h1>
+						<p>{description}</p>
+					</div>
+				)
+			}
+		`);
+
+		const title = analysis.fields.find((f) => f.fieldName === "title");
+		expect(title?.status).toBe("placed");
+		expect(tagName(title!.targetPaths![0])).toBe("h1");
+
+		const description = analysis.fields.find((f) => f.fieldName === "description");
+		expect(description?.status).toBe("placed");
+		expect(tagName(description!.targetPaths![0])).toBe("p");
+	});
 });
 
 describe("dynamicPageItem pattern", () => {
@@ -159,6 +208,41 @@ describe("field usage classification", () => {
 		const body = analysis.fields.find((f) => f.fieldName === "body");
 		expect(body?.status).toBe("placed");
 		expect(body?.isHtml).toBe(true);
+	});
+
+	it("recognizes any render*-named helper as a passthrough when its result lands in a JSX attribute", () => {
+		// Site-local wrappers around the SDK's renderHTML (renderHTMLCustom, renderRichText,
+		// ...) should be trusted the same way, as long as they're used the same way renderHTML
+		// is - directly as an attribute's value, not spliced into a JSX child.
+		const analysis = analyze(`
+			import { renderHTMLCustom } from "lib/utils/renderHtmlCustom"
+			${IMPORT_GET_CONTENT_ITEM}
+			const X = async ({ module }: UnloadedModuleProps) => {
+				const { fields, contentID } = await getContentItem({ contentID: module.contentid })
+				return <div dangerouslySetInnerHTML={renderHTMLCustom(fields.description)} />
+			}
+		`);
+
+		const description = analysis.fields.find((f) => f.fieldName === "description");
+		expect(description?.status).toBe("placed");
+		expect(description?.isHtml).toBe(true);
+	});
+
+	it("does not treat a render*-named helper as a passthrough when it's used as a JSX child, not an attribute value", () => {
+		// Regression guard: matching by name prefix alone would wrongly treat renderLink
+		// (which returns its own <a> element as a JSX child) the same as renderHTML.
+		const analysis = analyze(`
+			${IMPORT_GET_CONTENT_ITEM}
+			const X = async ({ module }: UnloadedModuleProps) => {
+				const { fields, contentID } = await getContentItem({ contentID: module.contentid })
+				const renderLink = (href) => <a href={href}>go</a>
+				return <div>{fields.link && renderLink(fields.link.href)}</div>
+			}
+		`);
+
+		const link = analysis.fields.find((f) => f.fieldName === "link");
+		expect(link?.status).toBe("unresolved");
+		expect(link?.reason).toMatch(/renderLink/);
 	});
 
 	it("places a field used in mutually-exclusive ternary branches on each branch's own element", () => {

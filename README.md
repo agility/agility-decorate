@@ -72,7 +72,7 @@ working tree so you have an easy way back out.
 Each component gets a **binding pattern** - which content-fetching convention
 the analyzer recognized:
 
-- `unloaded-getContentItem` - `const {fields, contentID} = await getContentItem({contentID: module.contentid, ...})`
+- `unloaded-getContentItem` - `const {fields, contentID} = await getContentItem({contentID: module.contentid, ...})`, or the same destructure done later from an intermediate variable (e.g. behind an `if (!result) return null` guard)
 - `loaded-module` - fields already resolved directly on the `module` prop
 - `dynamicPageItem` - the component receives `dynamicPageItem` instead of `module` (dynamic page templates)
 - `none` - no recognized pattern; nothing gets tracked for this file
@@ -91,6 +91,8 @@ placement it isn't sure about.
 1. **Registry parsing** - resolves each registered module name to its component file.
 2. **Binding analysis** - detects which local variables refer to the module's
    fields object vs. its contentID, for each of the three patterns above.
+   Fields destructured individually out of the fields object in a later
+   statement (`const {title} = fields`) are tracked too, not just `fields.title`.
 3. **Usage classification** - finds every reference to a tracked field and
    classifies it as directly rendered, a truthiness guard (`field && ...`,
    ignored), or indirect (passed as an argument to some other function,

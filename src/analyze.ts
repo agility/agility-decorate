@@ -9,12 +9,19 @@ import type {
 	FieldPlacement,
 	FieldsObjectBinding,
 	FieldUsage,
+	FieldValueBinding,
 	RenderClass,
 } from "./types.js";
 
-/** SDK helper functions that consume a field value but still render it directly -
- *  walking through their call should not count as "indirect". */
-const RENDER_PASSTHROUGH_NAMES = new Set(["renderHTML"]);
+/**
+ * Helper functions that consume a field value but still render it directly - walking
+ * through their call should not count as "indirect". Matches by name prefix rather than
+ * an exact allowlist so site-local wrappers (`renderHTMLCustom`, `renderRichText`, ...)
+ * around the SDK's own `renderHTML` are recognized too, not just the literal SDK name.
+ */
+function isRenderPassthroughName(name: string): boolean {
+	return /^render/i.test(name);
+}
 
 function importedLocalNames(root: ReturnType<typeof j>, matchSource: (source: string) => boolean, matchImported?: (name: string) => boolean): Set<string> {
 	const names = new Set<string>();
@@ -86,6 +93,33 @@ function objectPatternPropertyLocalName(prop: any): { keyName: string; localName
 	if (!keyName) return null;
 	if (prop.value.type === "Identifier") return { keyName, localName: prop.value.name };
 	return null; // nested pattern - handled by caller
+}
+
+/**
+ * Once a fields-object local is known (e.g. `fields` in `const {fields} = module`), a
+ * component may destructure individual field values out of it in a later, separate
+ * statement - `const { title, description } = fields` - and reference them as bare
+ * identifiers rather than `fields.title`. Finds every such destructure and returns the
+ * field-value bindings it introduces.
+ */
+function findSubsequentFieldValueBindings(root: ReturnType<typeof j>, componentFn: any, fieldsLocalName: string): FieldValueBinding[] {
+	const bindings: FieldValueBinding[] = [];
+	root
+		.find(j.VariableDeclarator)
+		.filter((path) => isWithin(path, componentFn.node.body))
+		.forEach((path) => {
+			const init = path.node.init;
+			if (init?.type !== "Identifier" || init.name !== fieldsLocalName) return;
+			const id = path.node.id as any;
+			if (id.type !== "ObjectPattern") return;
+
+			for (const prop of id.properties) {
+				if (prop.type === "RestElement" || prop.type === "SpreadPropertyPattern") continue;
+				const parsed = objectPatternPropertyLocalName(prop);
+				if (parsed) bindings.push({ kind: "fieldValue", localName: parsed.localName, fieldName: parsed.keyName });
+			}
+		});
+	return bindings;
 }
 
 /** Detects `module` / `dynamicPageItem` locals bound in the component's first parameter. */
@@ -169,23 +203,35 @@ function detectUnloadedGetContentItemPattern(
 			if (!referencesModule) return;
 
 			const lhs = path.node.id;
-			if (lhs.type !== "ObjectPattern") return;
 
-			const bindings = bindingsFromFieldsPattern(lhs);
-			let contentIdBinding: ContentIdBinding | undefined;
-			for (const prop of lhs.properties) {
-				const parsed = objectPatternPropertyLocalName(prop);
-				if (parsed?.keyName === "contentID" || parsed?.keyName === "contentid") {
-					contentIdBinding = {
-						kind: "contentID",
-						localName: parsed.localName,
-						expression: parsed.localName,
-						declaredAtLine: path.node.loc?.end.line,
-					};
+			if (lhs.type === "ObjectPattern") {
+				const bindings = bindingsFromFieldsPattern(lhs);
+				let contentIdBinding: ContentIdBinding | undefined;
+				for (const prop of lhs.properties) {
+					const parsed = objectPatternPropertyLocalName(prop);
+					if (parsed?.keyName === "contentID" || parsed?.keyName === "contentid") {
+						contentIdBinding = {
+							kind: "contentID",
+							localName: parsed.localName,
+							expression: parsed.localName,
+							declaredAtLine: path.node.loc?.end.line,
+						};
+					}
 				}
+				found = { bindings, pattern: "unloaded-getContentItem", contentIdBinding };
+				return;
 			}
 
-			found = { bindings, pattern: "unloaded-getContentItem", contentIdBinding };
+			if (lhs.type === "Identifier") {
+				// `const result = await getContentItem(...)` - fields/contentID destructured
+				// later, often behind an `if (!result) return null` guard. Reuse the same
+				// "container variable, later destructured" detector the loaded-module/
+				// dynamicPageItem patterns use, just rooted at this local instead of `module`.
+				const direct = detectDirectMemberBinding(root, componentFn, lhs.name, "fields");
+				if (direct) {
+					found = { bindings: [direct.fieldsBinding], pattern: "unloaded-getContentItem", contentIdBinding: direct.contentIdBinding };
+				}
+			}
 		});
 
 	return found;
@@ -261,6 +307,27 @@ function isBindingDeclarationSite(path: any): boolean {
 	return inDestructureProperty || isPatternItself || isVariableDeclaratorId;
 }
 
+/**
+ * The next `count` structurally distinct ancestor nodes above `path`, by node identity.
+ * ast-types inserts an extra NodePath hop for array-valued properties (e.g.
+ * `CallExpression.arguments`, `JSXOpeningElement.attributes`) whose `.node` resolves to
+ * the same owning node as the next hop - `.parentPath` alone over-counts those as two
+ * levels. Deduplicating by node identity gives the true ancestor chain regardless.
+ */
+function distinctAncestorNodes(path: any, count: number): any[] {
+	const result: any[] = [];
+	let current = path.parentPath;
+	let last = path.node;
+	while (current && result.length < count) {
+		if (current.node !== last) {
+			result.push(current.node);
+			last = current.node;
+		}
+		current = current.parentPath;
+	}
+	return result;
+}
+
 function classifyUsage(startPath: any): { renderClass: RenderClass; targetPath: any; reason?: string; isHtml: boolean } {
 	let current = startPath;
 	let isHtml = false;
@@ -279,8 +346,16 @@ function classifyUsage(startPath: any): { renderClass: RenderClass; targetPath: 
 		if (parentNode.type === "CallExpression" && parentNode.arguments.includes(current.node)) {
 			const callee = parentNode.callee;
 			const calleeName = callee.type === "Identifier" ? (callee as { name: string }).name : null;
-			if (calleeName && RENDER_PASSTHROUGH_NAMES.has(calleeName)) {
-				isHtml = isHtml || calleeName === "renderHTML";
+			// Only trust the call as a passthrough when its return value lands directly in a
+			// JSX attribute (e.g. `dangerouslySetInnerHTML={renderHTML(fields.body)}`) - then
+			// the containing element genuinely is what displays the field. A render*-named
+			// call used as a JSX *child* (`{renderLink(fields.link.href)}`) constructs an
+			// entirely separate subtree this tool has no visibility into, so it still counts
+			// as indirect regardless of the callee's name.
+			const [, container, attribute] = distinctAncestorNodes(current, 3);
+			const usedAsAttributeValue = container?.type === "JSXExpressionContainer" && attribute?.type === "JSXAttribute";
+			if (calleeName && usedAsAttributeValue && isRenderPassthroughName(calleeName)) {
+				isHtml = true;
 				current = parent; // treat the whole call as the usage node and keep walking up
 				continue;
 			}
@@ -539,6 +614,9 @@ export function analyzeComponentFile(filePath: string, moduleName?: string): Com
 	}
 
 	const fieldsObjectNames = new Set(bindings.filter((b): b is FieldsObjectBinding => b.kind === "fieldsObject").map((b) => b.localName));
+	for (const fieldsLocalName of fieldsObjectNames) {
+		bindings.push(...findSubsequentFieldValueBindings(root, componentFn, fieldsLocalName));
+	}
 	const fieldValueBindings = bindings.filter((b) => b.kind === "fieldValue");
 
 	const usagesByField = new Map<string, FieldUsage[]>();

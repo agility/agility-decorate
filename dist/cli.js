@@ -4,7 +4,7 @@ import { dirname, relative, resolve } from "node:path";
 import { Command } from "commander";
 import { analyzeComponentFile } from "./analyze.js";
 import { parseRegistry } from "./registry.js";
-import { renderCoverageReport, computeTotals } from "./report.js";
+import { renderCoverageReport, computeTotals, fieldUntaggedPercent } from "./report.js";
 import { decorateSource } from "./transform.js";
 import { verifyDiffDiscipline } from "./verify.js";
 import { c } from "./colors.js";
@@ -98,11 +98,13 @@ program
     }
     console.log(renderCoverageReport(analyses, opts.write ? "write" : "dry"));
     console.log("");
+    const untaggedPercent = fieldUntaggedPercent(computeTotals(analyses));
+    const untaggedSuffix = untaggedPercent > 0 ? ` ${c.yellow(`${untaggedPercent}% of fields still untagged.`)}` : " All resolvable fields are tagged.";
     if (opts.write) {
-        console.log(c.green(`Wrote ${filesWritten} file(s).`) + " Review with `git diff` before committing.");
+        console.log(c.green(`Wrote ${filesWritten} file(s).`) + " Review with `git diff` before committing." + untaggedSuffix);
     }
     else {
-        console.log(c.dim(`Dry run - no files written. Re-run with --write to apply. (${filesFailedVerification} file(s) would fail verification.)`));
+        console.log(c.dim(`Dry run - no files written. Re-run with --write to apply. (${filesFailedVerification} file(s) would fail verification.)`) + untaggedSuffix);
     }
     if (filesFailedVerification > 0)
         process.exitCode = 1;
@@ -116,11 +118,14 @@ program
     const totals = computeTotals(analyses);
     console.log(renderCoverageReport(analyses, "dry"));
     if (totals.fieldsPlaced > 0 || totals.componentRootsPlaced > 0) {
-        console.error(c.red(`\n✖ Drift detected: ${totals.componentRootsPlaced} component root(s) and ${totals.fieldsPlaced} field(s) are undecorated. Run \`agility-decorate apply --write\`.`));
+        const untaggedPercent = fieldUntaggedPercent(totals);
+        console.error(c.red(`\n✖ Drift detected: ${totals.componentRootsPlaced} component root(s) and ${totals.fieldsPlaced} field(s) are undecorated (${untaggedPercent}% of fields untagged). Run \`agility-decorate apply --write\`.`));
         process.exitCode = 1;
     }
     else {
-        console.log(c.green("\n✔ No drift - everything resolvable is already decorated."));
+        const untaggedPercent = fieldUntaggedPercent(totals);
+        const unresolvedSuffix = untaggedPercent > 0 ? ` (${untaggedPercent}% of fields still unresolved and need manual tagging)` : "";
+        console.log(c.green(`\n✔ No drift - everything resolvable is already decorated.${unresolvedSuffix}`));
     }
 });
 program.parse();

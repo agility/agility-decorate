@@ -33,12 +33,16 @@ export function computeTotals(analyses) {
     }
     return totals;
 }
-function fieldCoveragePercent(totals) {
+export function fieldCoveragePercent(totals) {
     const decorated = totals.fieldsPlaced + totals.fieldsAlreadyDecorated;
     const total = decorated + totals.fieldsUnresolved;
     if (total === 0)
         return 100;
     return Math.round((decorated / total) * 1000) / 10;
+}
+/** The complement of `fieldCoveragePercent` - how much is left untagged, for callers that want to headline the remaining work rather than the progress made. */
+export function fieldUntaggedPercent(totals) {
+    return Math.round((100 - fieldCoveragePercent(totals)) * 10) / 10;
 }
 export function renderCoverageReport(analyses, mode = "dry") {
     const totals = computeTotals(analyses);
