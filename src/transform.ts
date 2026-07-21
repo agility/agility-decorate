@@ -1,5 +1,5 @@
 import { j } from "./parser.js";
-import type { ComponentAnalysis } from "./types.js";
+import type { ComponentAnalysis, ComponentRoot, FieldPlacement, ListScope } from "./types.js";
 
 function buildBooleanAttribute(name: string) {
 	return j.jsxAttribute(j.jsxIdentifier(name));
@@ -16,28 +16,20 @@ function buildExpressionAttribute(name: string, expressionSource: string) {
 	return j.jsxAttribute(j.jsxIdentifier(name), j.jsxExpressionContainer(statement.expression));
 }
 
-/**
- * Mutates the AST nodes referenced by `analysis` in place (adding data-agility-*
- * JSX attributes) and returns the count of attributes actually added.
- *
- * Safe to call multiple times on the same analysis - already-decorated fields and
- * component roots are skipped upstream in analyze.ts, so this is idempotent at the
- * file level as long as the file is re-analyzed between runs.
- */
-export function applyDecorations(analysis: ComponentAnalysis): { componentAttributesAdded: number; fieldAttributesAdded: number } {
-	let componentAttributesAdded = 0;
-	let fieldAttributesAdded = 0;
-
-	if (analysis.contentIdBinding) {
-		for (const root of analysis.componentRoots) {
-			if (root.alreadyDecorated) continue;
-			const openingElement = root.path.node.openingElement;
-			openingElement.attributes.push(buildExpressionAttribute("data-agility-component", analysis.contentIdBinding.expression));
-			componentAttributesAdded++;
-		}
+function applyComponentRoots(roots: ComponentRoot[], contentIdExpression: string): number {
+	let added = 0;
+	for (const root of roots) {
+		if (root.alreadyDecorated) continue;
+		const openingElement = root.path.node.openingElement;
+		openingElement.attributes.push(buildExpressionAttribute("data-agility-component", contentIdExpression));
+		added++;
 	}
+	return added;
+}
 
-	for (const field of analysis.fields) {
+function applyFieldPlacements(fields: FieldPlacement[]): number {
+	let added = 0;
+	for (const field of fields) {
 		if (field.status !== "placed" || !field.targetPaths?.length) continue;
 		for (const targetPath of field.targetPaths) {
 			const openingElement = targetPath.node.openingElement;
@@ -51,8 +43,42 @@ export function applyDecorations(analysis: ComponentAnalysis): { componentAttrib
 			if (field.isHtml) {
 				openingElement.attributes.push(buildBooleanAttribute("data-agility-html"));
 			}
-			fieldAttributesAdded++;
+			added++;
 		}
+	}
+	return added;
+}
+
+/** Recurses into nested list scopes (a list item may itself contain another list). */
+function applyListScope(scope: ListScope): { componentAttributesAdded: number; fieldAttributesAdded: number } {
+	let componentAttributesAdded = applyComponentRoots(scope.componentRoots, scope.contentIdExpression);
+	let fieldAttributesAdded = applyFieldPlacements(scope.fields);
+
+	for (const nested of scope.nestedLists) {
+		const counts = applyListScope(nested);
+		componentAttributesAdded += counts.componentAttributesAdded;
+		fieldAttributesAdded += counts.fieldAttributesAdded;
+	}
+
+	return { componentAttributesAdded, fieldAttributesAdded };
+}
+
+/**
+ * Mutates the AST nodes referenced by `analysis` in place (adding data-agility-*
+ * JSX attributes) and returns the count of attributes actually added.
+ *
+ * Safe to call multiple times on the same analysis - already-decorated fields and
+ * component roots are skipped upstream in analyze.ts, so this is idempotent at the
+ * file level as long as the file is re-analyzed between runs.
+ */
+export function applyDecorations(analysis: ComponentAnalysis): { componentAttributesAdded: number; fieldAttributesAdded: number } {
+	let componentAttributesAdded = analysis.contentIdBinding ? applyComponentRoots(analysis.componentRoots, analysis.contentIdBinding.expression) : 0;
+	let fieldAttributesAdded = applyFieldPlacements(analysis.fields);
+
+	for (const scope of analysis.listScopes ?? []) {
+		const counts = applyListScope(scope);
+		componentAttributesAdded += counts.componentAttributesAdded;
+		fieldAttributesAdded += counts.fieldAttributesAdded;
 	}
 
 	return { componentAttributesAdded, fieldAttributesAdded };

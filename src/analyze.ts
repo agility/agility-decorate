@@ -10,6 +10,7 @@ import type {
 	FieldsObjectBinding,
 	FieldUsage,
 	FieldValueBinding,
+	ListScope,
 	RenderClass,
 } from "./types.js";
 
@@ -102,11 +103,11 @@ function objectPatternPropertyLocalName(prop: any): { keyName: string; localName
  * identifiers rather than `fields.title`. Finds every such destructure and returns the
  * field-value bindings it introduces.
  */
-function findSubsequentFieldValueBindings(root: ReturnType<typeof j>, componentFn: any, fieldsLocalName: string): FieldValueBinding[] {
+function findSubsequentFieldValueBindings(root: ReturnType<typeof j>, scopeBody: any, fieldsLocalName: string): FieldValueBinding[] {
 	const bindings: FieldValueBinding[] = [];
 	root
 		.find(j.VariableDeclarator)
-		.filter((path) => isWithin(path, componentFn.node.body))
+		.filter((path) => isWithin(path, scopeBody))
 		.forEach((path) => {
 			const init = path.node.init;
 			if (init?.type !== "Identifier" || init.name !== fieldsLocalName) return;
@@ -227,7 +228,7 @@ function detectUnloadedGetContentItemPattern(
 				// later, often behind an `if (!result) return null` guard. Reuse the same
 				// "container variable, later destructured" detector the loaded-module/
 				// dynamicPageItem patterns use, just rooted at this local instead of `module`.
-				const direct = detectDirectMemberBinding(root, componentFn, lhs.name, "fields");
+				const direct = detectDirectMemberBinding(root, componentFn.node.body, lhs.name, "fields");
 				if (direct) {
 					found = { bindings: [direct.fieldsBinding], pattern: "unloaded-getContentItem", contentIdBinding: direct.contentIdBinding };
 				}
@@ -239,7 +240,7 @@ function detectUnloadedGetContentItemPattern(
 
 function detectDirectMemberBinding(
 	root: ReturnType<typeof j>,
-	componentFn: any,
+	scopeBody: any,
 	rootLocal: string,
 	fieldsPropertyName: string,
 ): { fieldsBinding: FieldsObjectBinding; contentIdBinding: ContentIdBinding } | null {
@@ -249,7 +250,7 @@ function detectDirectMemberBinding(
 
 	root
 		.find(j.VariableDeclarator)
-		.filter((path) => isWithin(path, componentFn.node.body))
+		.filter((path) => isWithin(path, scopeBody))
 		.forEach((path) => {
 			const init = path.node.init;
 
@@ -328,7 +329,7 @@ function distinctAncestorNodes(path: any, count: number): any[] {
 	return result;
 }
 
-function classifyUsage(startPath: any): { renderClass: RenderClass; targetPath: any; reason?: string; isHtml: boolean } {
+function classifyUsage(startPath: any): { renderClass: RenderClass; targetPath: any; reason?: string; isHtml: boolean; isAttributeUsage: boolean } {
 	let current = startPath;
 	let isHtml = false;
 
@@ -337,10 +338,10 @@ function classifyUsage(startPath: any): { renderClass: RenderClass; targetPath: 
 		const parentNode = parent.node;
 
 		if (parentNode.type === "LogicalExpression" && parentNode.operator === "&&" && parentNode.left === current.node) {
-			return { renderClass: "guard", targetPath: null, isHtml, reason: "used only as a truthiness guard, not rendered" };
+			return { renderClass: "guard", targetPath: null, isHtml, isAttributeUsage: false, reason: "used only as a truthiness guard, not rendered" };
 		}
 		if (parentNode.type === "ConditionalExpression" && parentNode.test === current.node) {
-			return { renderClass: "guard", targetPath: null, isHtml, reason: "used only as a ternary test, not rendered" };
+			return { renderClass: "guard", targetPath: null, isHtml, isAttributeUsage: false, reason: "used only as a ternary test, not rendered" };
 		}
 
 		if (parentNode.type === "CallExpression" && parentNode.arguments.includes(current.node)) {
@@ -363,18 +364,24 @@ function classifyUsage(startPath: any): { renderClass: RenderClass; targetPath: 
 				renderClass: "indirect",
 				targetPath: null,
 				isHtml,
+				isAttributeUsage: false,
 				reason: `value is passed as an argument to ${calleeName ? `${calleeName}()` : "a function call"} before being rendered`,
 			};
 		}
 
 		if (parentNode.type === "JSXElement") {
-			return { renderClass: "render", targetPath: parent, isHtml };
+			// If the last hop before reaching the element is the opening element itself,
+			// this usage backs one of its JSX attributes (href, src, ...) rather than being
+			// rendered as child content - it doesn't compete with other fields for the same
+			// children, so callers can treat it more leniently than a child-position usage.
+			const isAttributeUsage = current.node.type === "JSXOpeningElement";
+			return { renderClass: "render", targetPath: parent, isHtml, isAttributeUsage };
 		}
 
 		current = parent;
 	}
 
-	return { renderClass: "indirect", targetPath: null, isHtml, reason: "no containing JSX element found" };
+	return { renderClass: "indirect", targetPath: null, isHtml, isAttributeUsage: false, reason: "no containing JSX element found" };
 }
 
 function ancestorChain(path: any): { node: any; path: any }[] {
@@ -468,33 +475,50 @@ function nearestEnclosingFunction(path: any): any {
 	return null;
 }
 
-function findComponentRoots(root: ReturnType<typeof j>, componentFn: any, contentIdBinding: ContentIdBinding): ComponentRoot[] {
+/**
+ * Finds the JSX root(s) a function actually returns, so `data-agility-component` can be
+ * placed on them. Handles both a block body (`function() { ...; return <div/> }` - may
+ * have several early-return branches) and a concise arrow body (`() => (<div/>)`, where
+ * the body IS the returned JSX directly - there's no ReturnStatement node to find at
+ * all). Used for both the top-level component function and each list-item callback.
+ */
+function findFunctionJsxRoots(root: ReturnType<typeof j>, fnPath: any, declaredAtLine?: number): ComponentRoot[] {
 	const roots: ComponentRoot[] = [];
+	const fnNode = fnPath.node;
+	const body = fnNode.body;
+
+	const collectFrom = (argPath: any, arg: any) => {
+		if (!arg) return;
+		if (arg.type === "JSXElement") {
+			roots.push({ path: argPath, alreadyDecorated: hasAttribute(arg, "data-agility-component") });
+		} else if (arg.type === "JSXFragment") {
+			const children = arg.children ?? [];
+			const elementChildren = children.filter((c: any) => c.type === "JSXElement");
+			if (elementChildren.length === 1) {
+				const idx = children.indexOf(elementChildren[0]);
+				roots.push({
+					path: argPath.get("children").get(idx),
+					alreadyDecorated: hasAttribute(elementChildren[0], "data-agility-component"),
+				});
+			}
+		}
+	};
+
+	if (fnNode.type === "ArrowFunctionExpression" && body.type !== "BlockStatement") {
+		collectFrom(fnPath.get("body"), body);
+		return roots;
+	}
+
 	root
 		.find(j.ReturnStatement)
-		.filter((path) => isWithin(path, componentFn.node.body))
+		.filter((path) => isWithin(path, body))
 		.forEach((path) => {
 			// Skip returns that belong to a nested helper function (e.g. a local `generateLink`
 			// closure), and returns that occur before the contentID binding is even declared
 			// (an early-return guard clause) - neither has `contentID` validly in scope.
-			if (nearestEnclosingFunction(path) !== componentFn.node) return;
-			if (contentIdBinding.declaredAtLine && (path.node.loc?.start.line ?? Infinity) < contentIdBinding.declaredAtLine) return;
-
-			const arg = path.node.argument;
-			if (!arg) return;
-			if (arg.type === "JSXElement") {
-				roots.push({ path: path.get("argument"), alreadyDecorated: hasAttribute(arg, "data-agility-component") });
-			} else if (arg.type === "JSXFragment") {
-				const children = arg.children ?? [];
-				const elementChildren = children.filter((c: any) => c.type === "JSXElement");
-				if (elementChildren.length === 1) {
-					const idx = children.indexOf(elementChildren[0]);
-					roots.push({
-						path: path.get("argument").get("children").get(idx),
-						alreadyDecorated: hasAttribute(elementChildren[0], "data-agility-component"),
-					});
-				}
-			}
+			if (nearestEnclosingFunction(path) !== fnNode) return;
+			if (declaredAtLine && (path.node.loc?.start.line ?? Infinity) < declaredAtLine) return;
+			collectFrom(path.get("argument"), path.node.argument);
 		});
 	return roots;
 }
@@ -505,12 +529,18 @@ function hasAttribute(jsxElement: any, attrName: string): boolean {
 	);
 }
 
-function fieldAlreadyDecorated(root: ReturnType<typeof j>, fieldName: string): boolean {
+/** Scoped to `scopeBody` so a field name shared between the component's own fields and a
+ *  nested list item's fields (or between two sibling lists) doesn't get one mistaken for
+ *  the other already being decorated. */
+function fieldAlreadyDecorated(root: ReturnType<typeof j>, scopeBody: any, fieldName: string): boolean {
 	let found = false;
-	root.find(j.JSXAttribute, { name: { name: "data-agility-field" } }).forEach((path) => {
-		const value = path.node.value;
-		if (value?.type === "StringLiteral" && value.value === fieldName) found = true;
-	});
+	root
+		.find(j.JSXAttribute, { name: { name: "data-agility-field" } })
+		.filter((path) => isWithin(path, scopeBody))
+		.forEach((path) => {
+			const value = path.node.value;
+			if (value?.type === "StringLiteral" && value.value === fieldName) found = true;
+		});
 	return found;
 }
 
@@ -533,6 +563,267 @@ function extractSchemaFieldNames(root: ReturnType<typeof j>): string[] | null {
 	});
 
 	return any ? Array.from(names) : null;
+}
+
+/** Matches the `.object` of a candidate MemberExpression against a fields-object root - either a simple local (`fields.title`) or a two-level member access (`block.fields.title`, when there's no intermediate destructure). */
+type FieldRootMatcher = (objectNode: any) => boolean;
+
+function identifierFieldRoot(name: string): FieldRootMatcher {
+	return (objectNode) => objectNode.type === "Identifier" && objectNode.name === name;
+}
+
+function memberFieldRoot(objectName: string, propertyName: string): FieldRootMatcher {
+	return (objectNode) =>
+		objectNode.type === "MemberExpression" &&
+		!objectNode.computed &&
+		objectNode.object.type === "Identifier" &&
+		objectNode.object.name === objectName &&
+		objectNode.property.type === "Identifier" &&
+		objectNode.property.name === propertyName;
+}
+
+/** Scans `scopeBody` for every usage of the fields matched by `fieldRootMatchers` (direct `object.field` member access) plus every usage of any already-destructured `fieldValueBindings` locals, classifying each and grouping by field name. */
+function collectFieldUsages(
+	root: ReturnType<typeof j>,
+	scopeBody: any,
+	fieldRootMatchers: FieldRootMatcher[],
+	fieldValueBindings: FieldValueBinding[],
+): Map<string, FieldUsage[]> {
+	const usagesByField = new Map<string, FieldUsage[]>();
+	const pushUsage = (fieldName: string, usage: FieldUsage) => {
+		if (!usagesByField.has(fieldName)) usagesByField.set(fieldName, []);
+		usagesByField.get(fieldName)!.push(usage);
+	};
+
+	if (fieldRootMatchers.length > 0) {
+		root
+			.find(j.MemberExpression)
+			.filter((path) => isWithin(path, scopeBody))
+			.forEach((path) => {
+				if (!fieldRootMatchers.some((m) => m(path.node.object))) return;
+				const property = path.node.property;
+				const fieldName = property.type === "Identifier" ? property.name : property.type === "StringLiteral" ? property.value : null;
+				if (!fieldName) return;
+
+				const { renderClass, targetPath, reason, isHtml, isAttributeUsage } = classifyUsage(path);
+				pushUsage(fieldName, {
+					fieldName,
+					renderClass,
+					line: path.node.loc?.start.line ?? 0,
+					column: path.node.loc?.start.column ?? 0,
+					reason,
+					path: targetPath,
+					isAttributeUsage,
+				});
+				if (isHtml) usagesByField.get(fieldName)!.at(-1)!.reason = usagesByField.get(fieldName)!.at(-1)!.reason ?? "html";
+			});
+	}
+
+	for (const fv of fieldValueBindings) {
+		if (fv.kind !== "fieldValue") continue;
+		root
+			.find(j.Identifier, { name: fv.localName })
+			.filter((path) => isWithin(path, scopeBody))
+			.forEach((path) => {
+				if (isBindingDeclarationSite(path)) return;
+				const { renderClass, targetPath, reason, isHtml, isAttributeUsage } = classifyUsage(path);
+				pushUsage(fv.fieldName, {
+					fieldName: fv.fieldName,
+					renderClass,
+					line: path.node.loc?.start.line ?? 0,
+					column: path.node.loc?.start.column ?? 0,
+					reason: isHtml ? "html" : reason,
+					path: targetPath,
+					isAttributeUsage,
+				});
+			});
+	}
+
+	return usagesByField;
+}
+
+/** Turns classified usages into placements: already-decorated, unresolved (with a reason), or placed on one or more target elements. */
+function placeFields(root: ReturnType<typeof j>, scopeBody: any, usagesByField: Map<string, FieldUsage[]>, schemaFieldNames: string[] | null): FieldPlacement[] {
+	const fields: FieldPlacement[] = [];
+	for (const [fieldName, usages] of usagesByField) {
+		const alreadyDecorated = fieldAlreadyDecorated(root, scopeBody, fieldName);
+		const knownField = schemaFieldNames ? schemaFieldNames.includes(fieldName) : true;
+
+		if (alreadyDecorated) {
+			fields.push({ fieldName, status: "already-decorated", usages, knownField });
+			continue;
+		}
+
+		const indirectUsage = usages.find((u) => u.renderClass === "indirect");
+		const renderUsages = usages.filter((u) => u.renderClass === "render");
+
+		if (indirectUsage) {
+			fields.push({ fieldName, status: "unresolved", reason: indirectUsage.reason, usages, knownField });
+		} else if (renderUsages.length === 0) {
+			fields.push({ fieldName, status: "unresolved", reason: "field is only referenced in guards/conditions, never directly rendered", usages, knownField });
+		} else {
+			const isHtml = usages.some((u) => u.reason === "html");
+			const renderPaths = renderUsages.map((u) => u.path);
+			let targets = splitByConditionalBranches(renderPaths);
+			if (!targets) {
+				const merged = lowestCommonAncestor(renderPaths);
+				targets = merged ? [merged] : [];
+			}
+
+			// A field whose usages are all JSX attributes (href, src, ...) doesn't compete
+			// with other fields for the same element's children - it's fine for its target to
+			// also contain another field's rendered content (e.g. a Link wrapping a card's
+			// title/image via its own href, exactly like the existing primaryCTA pattern).
+			// Only a field that renders as JSX child content needs the swallow guard.
+			const hasChildPositionUsage = renderUsages.some((u) => !u.isAttributeUsage);
+
+			if (targets.length === 0) {
+				fields.push({ fieldName, status: "unresolved", reason: "rendered in multiple places with no common enclosing element", usages, knownField });
+			} else if (hasChildPositionUsage && targets.some((t) => ancestorSwallowsOtherField(t.node, fieldName, usagesByField))) {
+				fields.push({
+					fieldName,
+					status: "unresolved",
+					reason: "rendered in multiple places, but a shared enclosing element also wraps another field's rendered content",
+					usages,
+					knownField,
+				});
+			} else {
+				fields.push({ fieldName, status: "placed", targetPaths: targets, isHtml, usages, knownField });
+			}
+		}
+	}
+	return fields;
+}
+
+/** getContentList<T>({...}) calls within `scopeBody`, owned directly by `scopeFnNode` (not a deeper nested function - e.g. a still-inner list's own callback). Unlike getContentItem, referenceName is often a literal string rather than a reference to the fields object, so there's no "references module" gate here. */
+function findGetContentListLocals(root: ReturnType<typeof j>, scopeBody: any, scopeFnNode: any, getContentListNames: Set<string>): Set<string> {
+	const locals = new Set<string>();
+	root
+		.find(j.VariableDeclarator)
+		.filter((path) => isWithin(path, scopeBody) && nearestEnclosingFunction(path) === scopeFnNode)
+		.forEach((path) => {
+			const init = path.node.init;
+			const call = init?.type === "AwaitExpression" ? init.argument : init;
+			if (!call || call.type !== "CallExpression") return;
+			if (call.callee.type !== "Identifier" || !getContentListNames.has(call.callee.name)) return;
+			if (path.node.id.type === "Identifier") locals.add(path.node.id.name);
+		});
+	return locals;
+}
+
+const TYPE_WRAPPER_EXPRESSIONS = new Set(["TSAsExpression", "TSNonNullExpression", "TSTypeAssertion"]);
+
+/** `const blocks = lstBlocks.items` (optionally `as ContentItem<Block>[]`) - a local bound directly to one of `listLocals`' `.items`. */
+function findItemsArrayLocals(root: ReturnType<typeof j>, scopeBody: any, scopeFnNode: any, listLocals: Set<string>): Set<string> {
+	const locals = new Set<string>();
+	root
+		.find(j.VariableDeclarator)
+		.filter((path) => isWithin(path, scopeBody) && nearestEnclosingFunction(path) === scopeFnNode)
+		.forEach((path) => {
+			let init: any = path.node.init;
+			while (init && TYPE_WRAPPER_EXPRESSIONS.has(init.type)) init = init.expression;
+			if (
+				init?.type === "MemberExpression" &&
+				init.object.type === "Identifier" &&
+				listLocals.has(init.object.name) &&
+				init.property.type === "Identifier" &&
+				init.property.name === "items" &&
+				path.node.id.type === "Identifier"
+			) {
+				locals.add(path.node.id.name);
+			}
+		});
+	return locals;
+}
+
+/** Whether a `.map()` call's callee object resolves to a getContentList's items array, either directly (`lstBlocks.items.map(...)`) or via an intermediate local (`blocks.map(...)`). */
+function isListItemsExpression(objectNode: any, listLocals: Set<string>, itemsArrayLocals: Set<string>): boolean {
+	if (objectNode.type === "Identifier" && itemsArrayLocals.has(objectNode.name)) return true;
+	return (
+		objectNode.type === "MemberExpression" &&
+		objectNode.object.type === "Identifier" &&
+		listLocals.has(objectNode.object.name) &&
+		objectNode.property.type === "Identifier" &&
+		objectNode.property.name === "items"
+	);
+}
+
+interface MapCallbackMatch {
+	// eslint-disable-next-line @typescript-eslint/no-explicit-any
+	callback: any;
+	itemParamName: string;
+	label: string;
+}
+
+/** `<items>.map((item) => ...)` calls within `scopeBody`, owned directly by `scopeFnNode`. Destructured callback params (`.map(({fields}) => ...)`) aren't supported yet - only a plain identifier param. */
+function findMapCallbacks(root: ReturnType<typeof j>, scopeBody: any, scopeFnNode: any, listLocals: Set<string>, itemsArrayLocals: Set<string>): MapCallbackMatch[] {
+	const matches: MapCallbackMatch[] = [];
+	root
+		.find(j.CallExpression)
+		.filter((path) => isWithin(path, scopeBody) && nearestEnclosingFunction(path) === scopeFnNode)
+		.forEach((path) => {
+			const callee = path.node.callee;
+			if (callee.type !== "MemberExpression" || callee.computed) return;
+			if (callee.property.type !== "Identifier" || callee.property.name !== "map") return;
+			if (!isListItemsExpression(callee.object, listLocals, itemsArrayLocals)) return;
+
+			const callback = path.node.arguments[0];
+			if (!callback || (callback.type !== "ArrowFunctionExpression" && callback.type !== "FunctionExpression")) return;
+			const firstParam = callback.params?.[0];
+			if (!firstParam || firstParam.type !== "Identifier") return; // destructured params not yet supported
+
+			const argIndex = path.node.arguments.indexOf(callback);
+			const calleeObject = callee.object as any;
+			const objectLabel = calleeObject.type === "Identifier" ? calleeObject.name : `${calleeObject.object?.name ?? "list"}.items`;
+			matches.push({
+				callback: path.get("arguments").get(argIndex),
+				itemParamName: firstParam.name,
+				label: `${objectLabel}.map()`,
+			});
+		});
+	return matches;
+}
+
+/**
+ * Recursively analyzes every `getContentList(...).items.map((item) => ...)` loop directly
+ * within `scopeBody` (owned by `scopeFnNode`) - each iteration is its own content item with
+ * its own `fields`/`contentID` scope, isolated from the enclosing scope's own fields so a
+ * shared field name (e.g. both have a "title") can never be conflated. A list item can
+ * itself contain another list, handled by recursing into each callback's own body.
+ */
+function analyzeListScopes(root: ReturnType<typeof j>, scopeBody: any, scopeFnNode: any, getContentListNames: Set<string>, schemaFieldNames: string[] | null): ListScope[] {
+	const listLocals = findGetContentListLocals(root, scopeBody, scopeFnNode, getContentListNames);
+	if (listLocals.size === 0) return [];
+	const itemsArrayLocals = findItemsArrayLocals(root, scopeBody, scopeFnNode, listLocals);
+	const mapCallbacks = findMapCallbacks(root, scopeBody, scopeFnNode, listLocals, itemsArrayLocals);
+
+	return mapCallbacks.map((match) => {
+		const callbackNode = match.callback.node;
+		const callbackBody = callbackNode.body;
+
+		// Prefer an explicit destructure of {fields, contentID} from the item param if one
+		// exists (robust to whatever the author named things); otherwise fall back to
+		// direct `item.fields.x` / `item.contentID` member access, which needs no
+		// destructure to already be valid, safe expressions.
+		const direct = detectDirectMemberBinding(root, callbackBody, match.itemParamName, "fields");
+		const fieldRootMatchers = direct ? [identifierFieldRoot(direct.fieldsBinding.localName)] : [memberFieldRoot(match.itemParamName, "fields")];
+		const contentIdExpression = direct ? direct.contentIdBinding.expression : `${match.itemParamName}.contentID`;
+		const fieldValueBindings = direct ? findSubsequentFieldValueBindings(root, callbackBody, direct.fieldsBinding.localName) : [];
+
+		const usagesByField = collectFieldUsages(root, callbackBody, fieldRootMatchers, fieldValueBindings);
+		const fields = placeFields(root, callbackBody, usagesByField, schemaFieldNames);
+		const componentRoots = findFunctionJsxRoots(root, match.callback);
+		const nestedLists = analyzeListScopes(root, callbackBody, callbackNode, getContentListNames, schemaFieldNames);
+
+		return { label: match.label, contentIdExpression, componentRoots, fields, nestedLists };
+	});
+}
+
+/** Whether a list scope (or any list nested within it) has any pending, resolvable decoration work. */
+export function listScopeHasWork(scope: ListScope): boolean {
+	if (scope.componentRoots.some((r) => !r.alreadyDecorated)) return true;
+	if (scope.fields.some((f) => f.status === "placed")) return true;
+	return scope.nestedLists.some(listScopeHasWork);
 }
 
 export function analyzeComponentFile(filePath: string, moduleName?: string): ComponentAnalysis {
@@ -595,7 +886,7 @@ export function analyzeComponentFile(filePath: string, moduleName?: string): Com
 			bindingPattern = unloaded.pattern;
 			contentIdBinding = unloaded.contentIdBinding;
 		} else {
-			const direct = detectDirectMemberBinding(root, componentFn, moduleLocal, "fields");
+			const direct = detectDirectMemberBinding(root, componentFn.node.body, moduleLocal, "fields");
 			if (direct) {
 				bindings = [direct.fieldsBinding];
 				bindingPattern = "loaded-module";
@@ -605,7 +896,7 @@ export function analyzeComponentFile(filePath: string, moduleName?: string): Com
 	}
 
 	if (bindingPattern === "none" && dynamicPageItemLocal) {
-		const direct = detectDirectMemberBinding(root, componentFn, dynamicPageItemLocal, "fields");
+		const direct = detectDirectMemberBinding(root, componentFn.node.body, dynamicPageItemLocal, "fields");
 		if (direct) {
 			bindings = [direct.fieldsBinding];
 			bindingPattern = "dynamicPageItem";
@@ -614,98 +905,20 @@ export function analyzeComponentFile(filePath: string, moduleName?: string): Com
 	}
 
 	const fieldsObjectNames = new Set(bindings.filter((b): b is FieldsObjectBinding => b.kind === "fieldsObject").map((b) => b.localName));
+	const bodyNode = componentFn.node.body;
 	for (const fieldsLocalName of fieldsObjectNames) {
-		bindings.push(...findSubsequentFieldValueBindings(root, componentFn, fieldsLocalName));
+		bindings.push(...findSubsequentFieldValueBindings(root, bodyNode, fieldsLocalName));
 	}
 	const fieldValueBindings = bindings.filter((b) => b.kind === "fieldValue");
 
-	const usagesByField = new Map<string, FieldUsage[]>();
-	const pushUsage = (fieldName: string, usage: FieldUsage) => {
-		if (!usagesByField.has(fieldName)) usagesByField.set(fieldName, []);
-		usagesByField.get(fieldName)!.push(usage);
-	};
+	const fieldRootMatchers = Array.from(fieldsObjectNames).map(identifierFieldRoot);
+	const usagesByField = collectFieldUsages(root, bodyNode, fieldRootMatchers, fieldValueBindings);
+	const fields = placeFields(root, bodyNode, usagesByField, schemaFieldNames);
 
-	const bodyNode = componentFn.node.body;
+	const componentRoots = contentIdBinding ? findFunctionJsxRoots(root, componentFn, contentIdBinding.declaredAtLine) : [];
 
-	if (fieldsObjectNames.size > 0) {
-		root
-			.find(j.MemberExpression, { object: { type: "Identifier" } })
-			.filter((path) => isWithin(path, bodyNode))
-			.forEach((path) => {
-			const objectName = (path.node.object as { name: string }).name;
-			if (!fieldsObjectNames.has(objectName)) return;
-			const property = path.node.property;
-			const fieldName = property.type === "Identifier" ? property.name : property.type === "StringLiteral" ? property.value : null;
-			if (!fieldName) return;
-
-			const { renderClass, targetPath, reason, isHtml } = classifyUsage(path);
-			pushUsage(fieldName, { fieldName, renderClass, line: path.node.loc?.start.line ?? 0, column: path.node.loc?.start.column ?? 0, reason, path: targetPath });
-			if (isHtml) usagesByField.get(fieldName)!.at(-1)!.reason = usagesByField.get(fieldName)!.at(-1)!.reason ?? "html";
-		});
-	}
-
-	for (const fv of fieldValueBindings) {
-		if (fv.kind !== "fieldValue") continue;
-		root
-			.find(j.Identifier, { name: fv.localName })
-			.filter((path) => isWithin(path, bodyNode))
-			.forEach((path) => {
-			if (isBindingDeclarationSite(path)) return;
-			const { renderClass, targetPath, reason, isHtml } = classifyUsage(path);
-			pushUsage(fv.fieldName, {
-				fieldName: fv.fieldName,
-				renderClass,
-				line: path.node.loc?.start.line ?? 0,
-				column: path.node.loc?.start.column ?? 0,
-				reason: isHtml ? "html" : reason,
-				path: targetPath,
-			});
-		});
-	}
-
-	const fields: FieldPlacement[] = [];
-	for (const [fieldName, usages] of usagesByField) {
-		const alreadyDecorated = fieldAlreadyDecorated(root, fieldName);
-		const knownField = schemaFieldNames ? schemaFieldNames.includes(fieldName) : true;
-
-		if (alreadyDecorated) {
-			fields.push({ fieldName, status: "already-decorated", usages, knownField });
-			continue;
-		}
-
-		const indirectUsage = usages.find((u) => u.renderClass === "indirect");
-		const renderUsages = usages.filter((u) => u.renderClass === "render");
-
-		if (indirectUsage) {
-			fields.push({ fieldName, status: "unresolved", reason: indirectUsage.reason, usages, knownField });
-		} else if (renderUsages.length === 0) {
-			fields.push({ fieldName, status: "unresolved", reason: "field is only referenced in guards/conditions, never directly rendered", usages, knownField });
-		} else {
-			const isHtml = usages.some((u) => u.reason === "html");
-			const renderPaths = renderUsages.map((u) => u.path);
-			let targets = splitByConditionalBranches(renderPaths);
-			if (!targets) {
-				const merged = lowestCommonAncestor(renderPaths);
-				targets = merged ? [merged] : [];
-			}
-
-			if (targets.length === 0) {
-				fields.push({ fieldName, status: "unresolved", reason: "rendered in multiple places with no common enclosing element", usages, knownField });
-			} else if (targets.some((t) => ancestorSwallowsOtherField(t.node, fieldName, usagesByField))) {
-				fields.push({
-					fieldName,
-					status: "unresolved",
-					reason: "rendered in multiple places, but a shared enclosing element also wraps another field's rendered content",
-					usages,
-					knownField,
-				});
-			} else {
-				fields.push({ fieldName, status: "placed", targetPaths: targets, isHtml, usages, knownField });
-			}
-		}
-	}
-
-	const componentRoots = contentIdBinding ? findComponentRoots(root, componentFn, contentIdBinding) : [];
+	const getContentListNames = importedLocalNames(root, (s) => /getContentList$/.test(s));
+	const listScopes = analyzeListScopes(root, bodyNode, componentFn.node, getContentListNames, schemaFieldNames);
 
 	return {
 		filePath,
@@ -714,6 +927,7 @@ export function analyzeComponentFile(filePath: string, moduleName?: string): Com
 		contentIdBinding,
 		componentRoots,
 		fields,
+		listScopes,
 		schemaFieldNames,
 		rootCollection: root,
 	};

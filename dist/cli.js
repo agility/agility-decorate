@@ -2,7 +2,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 import { Command } from "commander";
-import { analyzeComponentFile } from "./analyze.js";
+import { analyzeComponentFile, listScopeHasWork } from "./analyze.js";
 import { parseRegistry } from "./registry.js";
 import { renderCoverageReport, computeTotals, fieldUntaggedPercent } from "./report.js";
 import { decorateSource } from "./transform.js";
@@ -78,7 +78,9 @@ program
         analyses.push(analysis);
         if (analysis.parseError)
             continue;
-        const hasWork = analysis.componentRoots.some((r) => !r.alreadyDecorated) || analysis.fields.some((f) => f.status === "placed");
+        const hasWork = analysis.componentRoots.some((r) => !r.alreadyDecorated) ||
+            analysis.fields.some((f) => f.status === "placed") ||
+            (analysis.listScopes ?? []).some(listScopeHasWork);
         if (!hasWork)
             continue;
         const originalSource = readFileSync(entry.filePath, "utf-8");

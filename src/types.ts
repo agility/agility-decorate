@@ -41,6 +41,8 @@ export interface FieldUsage {
 	reason?: string;
 	// eslint-disable-next-line @typescript-eslint/no-explicit-any
 	path: any;
+	/** True if this usage backs a JSX attribute (`href={field.url}`) rather than JSX child content (`{field.text}`). An attribute-only field doesn't compete with other fields for the same element's children, so it's safe to tag an element even when other fields render inside it. */
+	isAttributeUsage?: boolean;
 }
 
 export type PlacementStatus = "placed" | "unresolved" | "already-decorated";
@@ -63,6 +65,22 @@ export interface ComponentRoot {
 	alreadyDecorated: boolean;
 }
 
+/**
+ * A `getContentList(...).items.map((item) => ...)` loop: each iteration renders its own
+ * content item, with its own `data-agility-component` root and its own `fields` scope,
+ * distinct from (and never merged with) the enclosing component's own fields. May nest -
+ * a list item can itself map over another list.
+ */
+export interface ListScope {
+	/** Human-readable label for the report, e.g. "blocks.map()". */
+	label: string;
+	/** Always a valid expression string to embed in data-agility-component={...}, e.g. "block.contentID". */
+	contentIdExpression: string;
+	componentRoots: ComponentRoot[];
+	fields: FieldPlacement[];
+	nestedLists: ListScope[];
+}
+
 export interface ComponentAnalysis {
 	filePath: string;
 	moduleName?: string;
@@ -70,6 +88,7 @@ export interface ComponentAnalysis {
 	contentIdBinding?: ContentIdBinding;
 	componentRoots: ComponentRoot[];
 	fields: FieldPlacement[];
+	listScopes?: ListScope[];
 	schemaFieldNames: string[] | null;
 	parseError?: string;
 	/** The jscodeshift Collection the analysis paths were derived from - needed to print mutations back to source. */

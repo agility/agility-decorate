@@ -86,6 +86,13 @@ Each field is one of:
 Unresolved fields are the honest residue - the tool will never guess a
 placement it isn't sure about.
 
+A component that expands a content list into rendered items -
+`getContentList(...).items.map((item) => ...)` - gets a separate **List
+items** section per detected list, so an item's own fields (`item.fields.x`,
+directly or via `.items.map(...)` on an intermediate variable) are decorated
+independently of the component's own fields, even if they share a name. A
+list item can itself contain another list; nesting is handled recursively.
+
 ## How it works
 
 1. **Registry parsing** - resolves each registered module name to its component file.
@@ -101,7 +108,14 @@ placement it isn't sure about.
    lowest common ancestor element as the target, unless that ancestor also
    wraps another field's rendered content, in which case it's left unresolved
    rather than risk one field's edits clobbering another's.
-4. **Verification** - before any file is written, the edited AST is diffed
+4. **List scopes** - `getContentList(...).items.map((item) => ...)` loops are
+   detected separately: each iteration gets its own `fields`/`contentID`
+   scope (`item.fields.x` / `item.contentID`), analyzed and decorated with
+   the same usage-classification and verification logic as the top-level
+   component, but never merged with it - a shared field name never gets
+   conflated across scopes. Nested lists (a list item that itself maps over
+   another list) recurse the same way.
+5. **Verification** - before any file is written, the edited AST is diffed
    against the original with everything except `data-agility-*` attributes
    stripped from both sides; if anything else changed, the write is aborted
    for that file. This is what makes the tool safe to trust on nondeterministic
@@ -119,6 +133,13 @@ placement it isn't sure about.
   (the verifier guarantees that) - it's a `prettier --write` away from clean.
 - **One registry per run.** Sites with more than one module registry need one
   invocation per registry.
+- **List items need a plain identifier callback param.** `.map((item) => ...)`
+  is recognized; `.map(({fields, contentID}) => ...)` (destructured directly in
+  the parameter) is not yet.
+- **A list item's fields aren't cross-checked against its own interface.**
+  Unlike the top-level component, "known field" validation for list items
+  reuses the whole file's merged interface/type names rather than resolving
+  the item's own generic type (e.g. the `Block` in `ContentItem<Block>`).
 
 ## Development
 

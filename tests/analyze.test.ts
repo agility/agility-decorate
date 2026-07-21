@@ -26,6 +26,7 @@ function attrValue(path: any, attrName: string): string | undefined {
 // getContentItem must be resolved through a real import - the detector matches the call
 // by its imported local name, not by literal text - so every snippet using it needs this.
 const IMPORT_GET_CONTENT_ITEM = `import { getContentItem } from "lib/cms/getContentItem"`;
+const IMPORT_GET_CONTENT_LIST = `import { getContentList } from "lib/cms/getContentList"`;
 
 describe("unloaded-getContentItem pattern", () => {
 	it("detects the pattern and places a directly-rendered field", () => {
@@ -363,5 +364,175 @@ describe("idempotency", () => {
 		expect(analysis.componentRoots[0].alreadyDecorated).toBe(true);
 		const title = analysis.fields.find((f) => f.fieldName === "title");
 		expect(title?.status).toBe("already-decorated");
+	});
+});
+
+describe("list scopes (getContentList + .map())", () => {
+	it("decorates fields accessed directly off the item's fields object, isolated from the component's own fields", () => {
+		const analysis = analyze(`
+			${IMPORT_GET_CONTENT_ITEM}
+			${IMPORT_GET_CONTENT_LIST}
+			const X = async ({ module, languageCode }: UnloadedModuleProps) => {
+				const { fields, contentID } = await getContentItem({ contentID: module.contentid, languageCode })
+				const lstBlocks = await getContentList({ languageCode, referenceName: fields.blocksRef.referencename })
+				if (!lstBlocks) return null
+				const blocks = lstBlocks.items
+				return (
+					<div id={\`\${contentID}\`}>
+						<h1>{fields.title}</h1>
+						{blocks.map((block) => (
+							<Link href={block.fields.link.href} target={block.fields.link.target} key={block.contentID}>
+								<h4>{block.fields.title}</h4>
+							</Link>
+						))}
+					</div>
+				)
+			}
+		`);
+
+		// The component's own "title" field is unaffected by the list item's own "title" field sharing the same name.
+		const topLevelTitle = analysis.fields.find((f) => f.fieldName === "title");
+		expect(topLevelTitle?.status).toBe("placed");
+		expect(tagName(topLevelTitle!.targetPaths![0])).toBe("h1");
+
+		expect(analysis.listScopes).toHaveLength(1);
+		const scope = analysis.listScopes![0];
+		expect(scope.contentIdExpression).toBe("block.contentID");
+
+		const link = scope.fields.find((f) => f.fieldName === "link");
+		expect(link?.status).toBe("placed");
+		expect(tagName(link!.targetPaths![0])).toBe("Link");
+
+		const itemTitle = scope.fields.find((f) => f.fieldName === "title");
+		expect(itemTitle?.status).toBe("placed");
+		expect(tagName(itemTitle!.targetPaths![0])).toBe("h4");
+	});
+
+	it("places a link field via its own href/target attributes even though it also wraps other fields as children", () => {
+		// Regression guard: the swallow check (from the ternary-branch fix) must not treat
+		// this as "link's ancestor also contains title/image" and bail to unresolved - link
+		// only ever backs Link's attributes, so it doesn't compete with title/image at all.
+		const analysis = analyze(`
+			${IMPORT_GET_CONTENT_ITEM}
+			${IMPORT_GET_CONTENT_LIST}
+			const X = async ({ module, languageCode }: UnloadedModuleProps) => {
+				const { contentID } = await getContentItem({ contentID: module.contentid, languageCode })
+				const lstBlocks = await getContentList({ languageCode, referenceName: "blocks" })
+				if (!lstBlocks) return null
+				const blocks = lstBlocks.items
+				return (
+					<div id={\`\${contentID}\`}>
+						{blocks.map((block) => (
+							<Link href={block.fields.link.href} target={block.fields.link.target} key={block.contentID}>
+								{block.fields.image && <img src={block.fields.image.url} />}
+								<h4>{block.fields.title}</h4>
+							</Link>
+						))}
+					</div>
+				)
+			}
+		`);
+
+		const scope = analysis.listScopes![0];
+		const link = scope.fields.find((f) => f.fieldName === "link");
+		expect(link?.status).toBe("placed");
+		expect(tagName(link!.targetPaths![0])).toBe("Link");
+	});
+
+	it("supports an intermediate variable bound to the list's .items (with a TS 'as' cast)", () => {
+		const analysis = analyze(`
+			${IMPORT_GET_CONTENT_ITEM}
+			${IMPORT_GET_CONTENT_LIST}
+			const X = async ({ module, languageCode }: UnloadedModuleProps) => {
+				const { contentID } = await getContentItem({ contentID: module.contentid, languageCode })
+				const lstBlocks = await getContentList({ languageCode, referenceName: "blocks" })
+				if (!lstBlocks || lstBlocks.items.length === 0) return null
+				const blocks = lstBlocks.items as any[]
+				return (
+					<div id={\`\${contentID}\`}>
+						{blocks.map((block) => (
+							<div key={block.contentID}>
+								<h4>{block.fields.title}</h4>
+							</div>
+						))}
+					</div>
+				)
+			}
+		`);
+
+		const scope = analysis.listScopes![0];
+		expect(scope.fields.find((f) => f.fieldName === "title")?.status).toBe("placed");
+	});
+
+	it("recurses into a list nested inside another list's item, keeping each scope's fields isolated", () => {
+		const analysis = analyze(`
+			${IMPORT_GET_CONTENT_ITEM}
+			${IMPORT_GET_CONTENT_LIST}
+			const X = async ({ module, languageCode }: UnloadedModuleProps) => {
+				const { contentID } = await getContentItem({ contentID: module.contentid, languageCode })
+				const lstCategories = await getContentList({ languageCode, referenceName: "categories" })
+				if (!lstCategories) return null
+				const categories = lstCategories.items
+
+				const categoryBlocks = await Promise.all(categories.map(async (category) => {
+					const lstSubItems = await getContentList({ languageCode, referenceName: category.fields.itemsRef.referencename })
+					const subs = lstSubItems.items
+					return (
+						<div key={category.contentID}>
+							<h2>{category.fields.name}</h2>
+							{subs.map((sub) => (
+								<div key={sub.contentID}>
+									<h3>{sub.fields.name}</h3>
+								</div>
+							))}
+						</div>
+					)
+				}))
+
+				return <div id={\`\${contentID}\`}>{categoryBlocks}</div>
+			}
+		`);
+
+		expect(analysis.listScopes).toHaveLength(1);
+		const outer = analysis.listScopes![0];
+		expect(outer.contentIdExpression).toBe("category.contentID");
+		expect(outer.fields.find((f) => f.fieldName === "name")?.status).toBe("placed");
+
+		expect(outer.nestedLists).toHaveLength(1);
+		const inner = outer.nestedLists[0];
+		expect(inner.contentIdExpression).toBe("sub.contentID");
+		// The inner list's own "name" field must resolve independently of the outer one's -
+		// neither should see the other's usages or targets.
+		const innerName = inner.fields.find((f) => f.fieldName === "name");
+		expect(innerName?.status).toBe("placed");
+		expect(tagName(innerName!.targetPaths![0])).toBe("h3");
+		const outerName = outer.fields.find((f) => f.fieldName === "name");
+		expect(tagName(outerName!.targetPaths![0])).toBe("h2");
+	});
+
+	it("recognizes an already-decorated list item root and field instead of re-placing them", () => {
+		const analysis = analyze(`
+			${IMPORT_GET_CONTENT_ITEM}
+			${IMPORT_GET_CONTENT_LIST}
+			const X = async ({ module, languageCode }: UnloadedModuleProps) => {
+				const { contentID } = await getContentItem({ contentID: module.contentid, languageCode })
+				const lstBlocks = await getContentList({ languageCode, referenceName: "blocks" })
+				if (!lstBlocks) return null
+				const blocks = lstBlocks.items
+				return (
+					<div id={\`\${contentID}\`}>
+						{blocks.map((block) => (
+							<div key={block.contentID} data-agility-component={block.contentID}>
+								<h4 data-agility-field="title">{block.fields.title}</h4>
+							</div>
+						))}
+					</div>
+				)
+			}
+		`);
+
+		const scope = analysis.listScopes![0];
+		expect(scope.componentRoots[0].alreadyDecorated).toBe(true);
+		expect(scope.fields.find((f) => f.fieldName === "title")?.status).toBe("already-decorated");
 	});
 });
