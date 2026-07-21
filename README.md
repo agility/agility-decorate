@@ -81,7 +81,7 @@ Each field is one of:
 
 - **placed / decoratable** - resolved to exactly one render location
 - **already decorated** - a `data-agility-field` for it already exists somewhere in the file; left untouched
-- **unresolved** - couldn't confidently place it (used only in a guard, forwarded through a helper function, etc.), reported with a specific reason and file:line
+- **unresolved** - couldn't confidently place it (used only in a guard, forwarded through a helper function, its target element already carries a *different* `data-agility-field` value - usually a copy-paste mistake elsewhere in the file, etc.), reported with a specific reason and file:line
 - **not-decoratable** - a reference/config value with no rendering of its own (a `getContentList` `referenceName` or a `getContentItem` `contentID` used to fetch *other* content) - reported separately from unresolved and excluded from the coverage percentage, since there's nothing to place
 
 Unresolved fields are the honest residue - the tool will never guess a

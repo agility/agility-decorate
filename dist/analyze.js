@@ -489,6 +489,13 @@ function findFunctionJsxRoots(root, fnPath, declaredAtLine) {
 function hasAttribute(jsxElement, attrName) {
     return (jsxElement.openingElement?.attributes ?? []).some((a) => a.type === "JSXAttribute" && a.name?.name === attrName);
 }
+/** The string value of a target element's existing `data-agility-field` attribute, if any - regardless of what field name it names. Distinguishes "already decorated for *this* field" from "already decorated for some *other* (likely mistyped/copy-pasted) field name", which the transform layer would otherwise silently refuse to overwrite. */
+function existingFieldAttributeValue(targetNode) {
+    const attr = (targetNode.openingElement?.attributes ?? []).find((a) => a.type === "JSXAttribute" && a.name?.name === "data-agility-field");
+    if (!attr)
+        return null;
+    return attr.value?.type === "StringLiteral" ? attr.value.value : "(non-string value)";
+}
 /** Scoped to `scopeBody` so a field name shared between the component's own fields and a
  *  nested list item's fields (or between two sibling lists) doesn't get one mistaken for
  *  the other already being decorated. */
@@ -641,8 +648,24 @@ function placeFields(root, scopeBody, usagesByField, schemaFieldNames, reference
             // title/image via its own href, exactly like the existing primaryCTA pattern).
             // Only a field that renders as JSX child content needs the swallow guard.
             const hasChildPositionUsage = renderUsages.some((u) => !u.isAttributeUsage);
+            const conflictingFieldName = targets
+                .map((t) => existingFieldAttributeValue(t.node))
+                .find((existing) => existing !== null && existing !== fieldName);
             if (targets.length === 0) {
                 fields.push({ fieldName, status: "unresolved", reason: "rendered in multiple places with no common enclosing element", usages, knownField });
+            }
+            else if (conflictingFieldName) {
+                // The target already carries a *different* data-agility-field value - almost
+                // always a copy-paste mistake elsewhere in the file. Reporting "placed" here
+                // would be a lie: applyFieldPlacements refuses to add a second, conflicting
+                // attribute to the same element, so this would silently never actually decorate.
+                fields.push({
+                    fieldName,
+                    status: "unresolved",
+                    reason: `target element already carries data-agility-field="${conflictingFieldName}" for a different field - rename it to "${fieldName}" or resolve the mismatch manually`,
+                    usages,
+                    knownField,
+                });
             }
             else if (hasChildPositionUsage && targets.some((t) => ancestorSwallowsOtherField(t.node, fieldName, usagesByField))) {
                 fields.push({
@@ -660,7 +683,6 @@ function placeFields(root, scopeBody, usagesByField, schemaFieldNames, reference
     }
     return fields;
 }
-/** getContentList<T>({...}) calls within `scopeBody`, owned directly by `scopeFnNode` (not a deeper nested function - e.g. a still-inner list's own callback). Unlike getContentItem, referenceName is often a literal string rather than a reference to the fields object, so there's no "references module" gate here. */
 /**
  * Digs through `await`, and either branch of a ternary/`&&` guard (e.g.
  * `cond ? await getContentList(...) : null`, common when the reference name itself is
@@ -683,6 +705,7 @@ function unwrapGetContentListCall(node, getContentListNames) {
     }
     return null;
 }
+/** getContentList<T>({...}) calls within `scopeBody`, owned directly by `scopeFnNode` (not a deeper nested function - e.g. a still-inner list's own callback). Unlike getContentItem, referenceName is often a literal string rather than a reference to the fields object, so there's no "references module" gate here. */
 function findGetContentListLocals(root, scopeBody, scopeFnNode, getContentListNames) {
     const locals = new Set();
     root

@@ -95,7 +95,12 @@ program
 
 			const originalSource = readFileSync(entry.filePath, "utf-8");
 			const { source: editedSource } = decorateSource(analysis);
-			if (!editedSource) continue;
+			// A field can be marked "placed" yet still produce no actual edit - e.g. its
+			// target already carries a *different* data-agility-field value, so
+			// applyFieldPlacements correctly refuses to add a second, conflicting one.
+			// Without this check that phantom "placed" would rewrite (and recount as
+			// written) an unchanged file on every single run.
+			if (!editedSource || editedSource === originalSource) continue;
 
 			const verification = verifyDiffDiscipline(originalSource, editedSource);
 			if (!verification.ok) {

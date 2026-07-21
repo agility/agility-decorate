@@ -645,3 +645,45 @@ describe("reference/config fields", () => {
 		expect(fieldCoveragePercent(totals)).toBe(100);
 	});
 });
+
+describe("conflicting existing data-agility-field", () => {
+	it("leaves a field unresolved, not falsely placed, when its target already carries a different field's attribute", () => {
+		// Regression test: a real-world copy-paste mistake - `data-agility-field="splashImage"`
+		// left over on the element that actually renders `featuredImage`. Reporting this as
+		// "placed" would be a lie: applyFieldPlacements refuses to add a second, conflicting
+		// data-agility-field to the same element, so the field can never actually get
+		// decorated, and every run would re-report it as freshly placed forever.
+		const analysis = analyze(`
+			${IMPORT_GET_CONTENT_ITEM}
+			const X = async ({ module }: UnloadedModuleProps) => {
+				const { fields, contentID } = await getContentItem({ contentID: module.contentid })
+				return (
+					<div id={\`\${contentID}\`}>
+						<img src={fields.featuredImage.url} data-agility-field="splashImage" />
+					</div>
+				)
+			}
+		`);
+
+		const featuredImage = analysis.fields.find((f) => f.fieldName === "featuredImage");
+		expect(featuredImage?.status).toBe("unresolved");
+		expect(featuredImage?.reason).toMatch(/already carries data-agility-field="splashImage"/);
+	});
+
+	it("still places the field normally when the existing attribute already matches its own name", () => {
+		const analysis = analyze(`
+			${IMPORT_GET_CONTENT_ITEM}
+			const X = async ({ module }: UnloadedModuleProps) => {
+				const { fields, contentID } = await getContentItem({ contentID: module.contentid })
+				return (
+					<div id={\`\${contentID}\`}>
+						<img src={fields.featuredImage.url} data-agility-field="featuredImage" />
+					</div>
+				)
+			}
+		`);
+
+		const featuredImage = analysis.fields.find((f) => f.fieldName === "featuredImage");
+		expect(featuredImage?.status).toBe("already-decorated");
+	});
+});
