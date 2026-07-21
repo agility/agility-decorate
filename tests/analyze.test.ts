@@ -535,4 +535,37 @@ describe("list scopes (getContentList + .map())", () => {
 		expect(scope.componentRoots[0].alreadyDecorated).toBe(true);
 		expect(scope.fields.find((f) => f.fieldName === "title")?.status).toBe("already-decorated");
 	});
+
+	it("finds the getContentList call behind a ternary guard (optional reference name)", () => {
+		// Regression test: `fields.testimonials?.referencename ? await getContentList(...) : null`
+		// used to be invisible to list-scope detection entirely, since the VariableDeclarator's
+		// init is a ConditionalExpression, not a bare (possibly awaited) CallExpression.
+		const analysis = analyze(`
+			${IMPORT_GET_CONTENT_ITEM}
+			${IMPORT_GET_CONTENT_LIST}
+			const X = async ({ module, languageCode }: UnloadedModuleProps) => {
+				const { fields, contentID } = await getContentItem({ contentID: module.contentid, languageCode })
+				const lstTestimonials = fields.testimonials?.referencename
+					? await getContentList({ referenceName: fields.testimonials.referencename, languageCode, take: 10 })
+					: null
+				if (!lstTestimonials || lstTestimonials.items.length === 0) return null
+				const testimonials = lstTestimonials.items as any[]
+				return (
+					<div id={\`\${contentID}\`}>
+						{testimonials.map((t) => (
+							<div key={t.contentID}>
+								<p>{t.fields.quote}</p>
+							</div>
+						))}
+					</div>
+				)
+			}
+		`);
+
+		expect(analysis.listScopes).toHaveLength(1);
+		const scope = analysis.listScopes![0];
+		const quote = scope.fields.find((f) => f.fieldName === "quote");
+		expect(quote?.status).toBe("placed");
+		expect(tagName(quote!.targetPaths![0])).toBe("p");
+	});
 });

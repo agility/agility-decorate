@@ -696,16 +696,35 @@ function placeFields(root: ReturnType<typeof j>, scopeBody: any, usagesByField: 
 }
 
 /** getContentList<T>({...}) calls within `scopeBody`, owned directly by `scopeFnNode` (not a deeper nested function - e.g. a still-inner list's own callback). Unlike getContentItem, referenceName is often a literal string rather than a reference to the fields object, so there's no "references module" gate here. */
+/**
+ * Digs through `await`, and either branch of a ternary/`&&` guard (e.g.
+ * `cond ? await getContentList(...) : null`, common when the reference name itself is
+ * optional), looking for a call to one of `getContentListNames`. Returns that
+ * CallExpression node, or null if none is found down any of those paths.
+ */
+function unwrapGetContentListCall(node: any, getContentListNames: Set<string>): any | null {
+	if (!node) return null;
+	if (node.type === "AwaitExpression") return unwrapGetContentListCall(node.argument, getContentListNames);
+	if (node.type === "CallExpression") {
+		return node.callee.type === "Identifier" && getContentListNames.has(node.callee.name) ? node : null;
+	}
+	if (node.type === "ConditionalExpression") {
+		return unwrapGetContentListCall(node.consequent, getContentListNames) ?? unwrapGetContentListCall(node.alternate, getContentListNames);
+	}
+	if (node.type === "LogicalExpression") {
+		return unwrapGetContentListCall(node.right, getContentListNames);
+	}
+	return null;
+}
+
 function findGetContentListLocals(root: ReturnType<typeof j>, scopeBody: any, scopeFnNode: any, getContentListNames: Set<string>): Set<string> {
 	const locals = new Set<string>();
 	root
 		.find(j.VariableDeclarator)
 		.filter((path) => isWithin(path, scopeBody) && nearestEnclosingFunction(path) === scopeFnNode)
 		.forEach((path) => {
-			const init = path.node.init;
-			const call = init?.type === "AwaitExpression" ? init.argument : init;
-			if (!call || call.type !== "CallExpression") return;
-			if (call.callee.type !== "Identifier" || !getContentListNames.has(call.callee.name)) return;
+			const call = unwrapGetContentListCall(path.node.init, getContentListNames);
+			if (!call) return;
 			if (path.node.id.type === "Identifier") locals.add(path.node.id.name);
 		});
 	return locals;
