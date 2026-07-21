@@ -833,4 +833,36 @@ describe("two different fields resolving to the same target", () => {
 		expect(analysis.fields.find((f) => f.fieldName === "title")?.status).toBe("placed");
 		expect(analysis.fields.find((f) => f.fieldName === "description")?.status).toBe("placed");
 	});
+
+	it("still places a branch-split field on its clean target when only one of its several targets conflicts", () => {
+		// Regression test for a real bug found on a live site (SplitHero.tsx): `heading`
+		// branch-splits onto two targets - <CyclingHeading> and <h1> - because it renders
+		// via a cycling-words component in one branch and a plain heading in the other.
+		// Once <CyclingHeading> also picks up a genuinely different field (an array of
+		// "highlighted heading" words spread onto the same element as a separate prop),
+		// that ONE target conflicts - but the OTHER target (<h1>) has no conflict at all
+		// and must still get decorated. Treating the whole field as unresolved just
+		// because one of several independent targets is blocked was throwing away a
+		// perfectly good placement.
+		const analysis = analyze(`
+			${IMPORT_GET_CONTENT_ITEM}
+			const X = async ({ module }: UnloadedModuleProps) => {
+				const { fields, contentID } = await getContentItem({ contentID: module.contentid })
+				return (
+					<div id={\`\${contentID}\`}>
+						{fields.cond ? (
+							<CyclingHeading words={fields.words} heading={fields.heading} data-agility-field="words" />
+						) : (
+							<h1>{fields.heading}</h1>
+						)}
+					</div>
+				)
+			}
+		`);
+
+		const heading = analysis.fields.find((f) => f.fieldName === "heading");
+		expect(heading?.status).toBe("placed");
+		expect(heading!.targetPaths).toHaveLength(1);
+		expect(tagName(heading!.targetPaths![0])).toBe("h1");
+	});
 });

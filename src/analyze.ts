@@ -862,50 +862,51 @@ function placeFields(
 			// Only a field that renders as JSX child content needs the swallow guard.
 			const hasChildPositionUsage = renderUsages.some((u) => !u.isAttributeUsage);
 
-			const conflictingFieldName = targets
-				.map((t) => existingFieldAttributeValue(t.node))
-				.find((existing): existing is string => existing !== null && existing !== fieldName);
-			const claimedByOtherField = targets.map((t) => claimedTargets.get(t.node)).find((claimant): claimant is string => claimant !== undefined);
-
 			if (targets.length === 0) {
 				fields.push({ fieldName, status: "unresolved", reason: "rendered in multiple places with no common enclosing element", usages, knownField });
-			} else if (conflictingFieldName) {
-				// The target already carries a *different* data-agility-field value - almost
-				// always a copy-paste mistake elsewhere in the file. Reporting "placed" here
-				// would be a lie: applyFieldPlacements refuses to add a second, conflicting
-				// attribute to the same element, so this would silently never actually decorate.
-				fields.push({
-					fieldName,
-					status: "unresolved",
-					reason: `target element already carries data-agility-field="${conflictingFieldName}" for a different field - rename it to "${fieldName}" or resolve the mismatch manually`,
-					usages,
-					knownField,
-				});
-			} else if (claimedByOtherField) {
-				// A different field, processed earlier in this same pass, already resolved to
-				// this identical element - e.g. two scalar fields both spread onto one client
-				// component's props. Only one data-agility-field attribute can live on one
-				// element, so whichever field got here first wins; reporting this one as
-				// "placed" too would be a lie; the content model needs separate elements for
-				// each field to fully resolve this.
-				fields.push({
-					fieldName,
-					status: "unresolved",
-					reason: `target element is also claimed by field "${claimedByOtherField}" - only one data-agility-field can go on one element`,
-					usages,
-					knownField,
-				});
-			} else if (hasChildPositionUsage && targets.some((t) => ancestorSwallowsOtherField(t.node, fieldName, usagesByField))) {
-				fields.push({
-					fieldName,
-					status: "unresolved",
-					reason: "rendered in multiple places, but a shared enclosing element also wraps another field's rendered content",
-					usages,
-					knownField,
-				});
+				continue;
+			}
+
+			// Branch-split targets are independent elements (e.g. a ternary's two mutually-
+			// exclusive branches) - a conflict on ONE of them (a pre-existing attribute for a
+			// different field, another field already claiming it this pass, or it swallowing
+			// a sibling field's content) shouldn't block placement on the OTHER, perfectly
+			// clean targets. Only fall back to fully unresolved when every target is blocked.
+			const usableTargets: any[] = [];
+			let firstBlockReason: string | null = null;
+			for (const t of targets) {
+				const existing = existingFieldAttributeValue(t.node);
+				if (existing !== null && existing !== fieldName) {
+					// The target already carries a *different* data-agility-field value - almost
+					// always a copy-paste mistake elsewhere in the file. Reporting "placed" here
+					// would be a lie: applyFieldPlacements refuses to add a second, conflicting
+					// attribute to the same element, so this would silently never actually decorate.
+					firstBlockReason ??= `target element already carries data-agility-field="${existing}" for a different field - rename it to "${fieldName}" or resolve the mismatch manually`;
+					continue;
+				}
+				const claimant = claimedTargets.get(t.node);
+				if (claimant !== undefined) {
+					// A different field, processed earlier in this same pass, already resolved to
+					// this identical element - e.g. two scalar fields both spread onto one client
+					// component's props. Only one data-agility-field attribute can live on one
+					// element, so whichever field got here first wins; reporting this one as
+					// "placed" too would be a lie; the content model needs separate elements for
+					// each field to fully resolve this.
+					firstBlockReason ??= `target element is also claimed by field "${claimant}" - only one data-agility-field can go on one element`;
+					continue;
+				}
+				if (hasChildPositionUsage && ancestorSwallowsOtherField(t.node, fieldName, usagesByField)) {
+					firstBlockReason ??= "rendered in multiple places, but a shared enclosing element also wraps another field's rendered content";
+					continue;
+				}
+				usableTargets.push(t);
+			}
+
+			if (usableTargets.length === 0) {
+				fields.push({ fieldName, status: "unresolved", reason: firstBlockReason ?? "could not determine a single render location", usages, knownField });
 			} else {
-				for (const t of targets) claimedTargets.set(t.node, fieldName);
-				fields.push({ fieldName, status: "placed", targetPaths: targets, isHtml, usages, knownField });
+				for (const t of usableTargets) claimedTargets.set(t.node, fieldName);
+				fields.push({ fieldName, status: "placed", targetPaths: usableTargets, isHtml, usages, knownField });
 			}
 		}
 	}
