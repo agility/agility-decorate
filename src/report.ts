@@ -10,7 +10,7 @@ export interface CoverageTotals {
 	fieldsAlreadyDecorated: number;
 	fieldsUnresolved: number;
 	fieldsUnknownName: number;
-	/** Reference/config fields (a getContentList referenceName, a getContentItem contentID, ...) with no rendering of their own - excluded from the coverage ratio entirely, not counted as a gap. */
+	/** Fields with no rendering of their own - a reference/config value (a getContentList referenceName, a getContentItem contentID, ...) or a guard-only style/logic toggle (`fields.darkMode === "true"`, used only to drive a className) - excluded from the coverage ratio entirely, not counted as a gap. */
 	fieldsNotDecoratable: number;
 }
 
@@ -111,8 +111,8 @@ function renderListScope(scope: ListScope, rel: string, mode: ReportMode, lines:
 		}
 	}
 	if (notDecoratable.length > 0) {
-		lines.push(c.dim(`${indent}  ℹ Reference fields (no direct rendering):`));
-		for (const f of notDecoratable) lines.push(c.dim(`${indent}     - \`${f.fieldName}\``));
+		lines.push(c.dim(`${indent}  ℹ Not directly rendered:`));
+		for (const f of notDecoratable) lines.push(c.dim(`${indent}     - \`${f.fieldName}\` — ${f.reason}`));
 	}
 	for (const nested of scope.nestedLists) renderListScope(nested, rel, mode, lines, depth + 1);
 }
@@ -139,7 +139,7 @@ export function renderCoverageReport(analyses: ComponentAnalysis[], mode: Report
 		lines.push(c.yellow(`- ⚠ ${totals.fieldsUnknownName} placed field(s) had a name not found in any local interface - double-check these`));
 	}
 	if (totals.fieldsNotDecoratable > 0) {
-		lines.push(c.dim(`- ℹ ${totals.fieldsNotDecoratable} field(s) are reference/config values (e.g. a getContentList referenceName) with no rendering of their own - excluded from coverage`));
+		lines.push(c.dim(`- ℹ ${totals.fieldsNotDecoratable} field(s) have no direct rendering (reference/config values, guard-only style or logic toggles, ...) - excluded from coverage`));
 	}
 	if (totals.componentsWithParseError > 0) {
 		lines.push(c.yellow(`- ⚠ ${totals.componentsWithParseError} file(s) could not be analyzed - see below`));
@@ -195,7 +195,7 @@ export function renderCoverageReport(analyses: ComponentAnalysis[], mode: Report
 			}
 		}
 		if (notDecoratable.length > 0) {
-			lines.push(c.dim("ℹ Reference fields (no direct rendering):"));
+			lines.push(c.dim("ℹ Not directly rendered:"));
 			for (const f of notDecoratable) lines.push(c.dim(`   - \`${f.fieldName}\` — ${f.reason}`));
 		}
 		for (const scope of listScopes) renderListScope(scope, rel, mode, lines, 0);

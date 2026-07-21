@@ -111,6 +111,95 @@ function findSubsequentFieldValueBindings(root, scopeBody, fieldsLocalName) {
     });
     return bindings;
 }
+/**
+ * Recursively collects every field name referenced via one of `fieldRootMatchers`
+ * within `node` - not just a bare `fields.x`, but also a `||`/`??` fallback between two
+ * candidates (`fields.a || fields.b`, or `fields.a || "literal"`), a ternary that reads
+ * the field in its test and/or consequent (`fields.a ? fields.a.b : fallback`), and an
+ * array literal - optionally `.filter()`ed - whose elements are field references
+ * (`[fields.a, fields.b].filter(Boolean)`).
+ *
+ * Deliberately over-inclusive for `||`/ternary: both candidates might not actually be
+ * the one shown at runtime, but treating both as "referenced here" is safe - the
+ * existing same-target conflict detection in placeFields already resolves the case
+ * where two fields both resolve to one render location by flagging the loser as
+ * unresolved rather than silently mis-placing it.
+ */
+function fieldNamesReferencedIn(node, fieldRootMatchers) {
+    const names = new Set();
+    function visit(n) {
+        if (!n)
+            return;
+        if (n.type === "MemberExpression") {
+            if (!n.computed && fieldRootMatchers.some((m) => m(n.object))) {
+                const prop = n.property;
+                const fieldName = prop.type === "Identifier" ? prop.name : prop.type === "StringLiteral" ? prop.value : null;
+                if (fieldName)
+                    names.add(fieldName);
+                return;
+            }
+            visit(n.object); // e.g. `fields.redirectURL.href` - the field root is one level down
+            return;
+        }
+        if (n.type === "LogicalExpression" && (n.operator === "||" || n.operator === "??")) {
+            visit(n.left);
+            visit(n.right);
+            return;
+        }
+        if (n.type === "ConditionalExpression") {
+            visit(n.test);
+            visit(n.consequent);
+            visit(n.alternate);
+            return;
+        }
+        if (n.type === "ArrayExpression") {
+            for (const el of n.elements)
+                visit(el);
+            return;
+        }
+        if (n.type === "CallExpression" &&
+            n.callee?.type === "MemberExpression" &&
+            !n.callee.computed &&
+            n.callee.property.type === "Identifier" &&
+            n.callee.property.name === "filter" &&
+            n.callee.object.type === "ArrayExpression") {
+            // `[fields.a, fields.b].filter(predicate)` - descend into the array literal
+            // being filtered (its elements are still the original field values, just with
+            // some possibly dropped), not the predicate function (a separate scope, not
+            // evaluated against fields here). Deliberately narrow to this one shape - an
+            // arbitrary method chain like `fields.title.charAt(0).toUpperCase()` transforms
+            // the value entirely and must NOT be treated as if the field were rendered
+            // wherever the transformed result ends up.
+            visit(n.callee.object);
+            return;
+        }
+    }
+    visit(node);
+    return names;
+}
+/**
+ * Finds `const x = <expression referencing one or more fields via fieldRootMatchers>`
+ * statements - beyond the plain destructure `findSubsequentFieldValueBindings` handles -
+ * and returns the field-value bindings they introduce. A single local can end up bound
+ * to more than one field name (the `||`/array-literal cases); collectFieldUsages already
+ * handles multiple bindings sharing one localName correctly, scanning for it once per
+ * binding and attributing each occurrence to that binding's own field name.
+ */
+function findDerivedFieldValueBindings(root, scopeBody, fieldRootMatchers) {
+    const bindings = [];
+    root
+        .find(j.VariableDeclarator)
+        .filter((path) => isWithin(path, scopeBody))
+        .forEach((path) => {
+        if (path.node.id.type !== "Identifier")
+            return; // destructures are handled by findSubsequentFieldValueBindings
+        const localName = path.node.id.name;
+        for (const fieldName of fieldNamesReferencedIn(path.node.init, fieldRootMatchers)) {
+            bindings.push({ kind: "fieldValue", localName, fieldName });
+        }
+    });
+    return bindings;
+}
 /** Detects `module` / `dynamicPageItem` locals bound in the component's first parameter. */
 function findTopLevelPropBindings(componentFn) {
     const params = componentFn.node.params ?? [];
@@ -314,6 +403,7 @@ function distinctAncestorNodes(path, count) {
     }
     return result;
 }
+const EQUALITY_OPERATORS = new Set(["===", "==", "!==", "!="]);
 function classifyUsage(startPath) {
     let current = startPath;
     let isHtml = false;
@@ -325,6 +415,13 @@ function classifyUsage(startPath) {
         }
         if (parentNode.type === "ConditionalExpression" && parentNode.test === current.node) {
             return { renderClass: "guard", targetPath: null, isHtml, isAttributeUsage: false, reason: "used only as a ternary test, not rendered" };
+        }
+        if (parentNode.type === "BinaryExpression" && EQUALITY_OPERATORS.has(parentNode.operator) && (parentNode.left === current.node || parentNode.right === current.node)) {
+            // `fields.darkMode === "true"` - a boolean/enum comparison, typically assigned to
+            // a local that only ever drives conditional styling or logic (`clsx(darkMode ?
+            // ... : ...)`) elsewhere. The comparison's result is a boolean, not the field's
+            // value - nothing about this usage renders the field itself.
+            return { renderClass: "guard", targetPath: null, isHtml, isAttributeUsage: false, reason: "used only in an equality comparison, not directly rendered" };
         }
         if (parentNode.type === "CallExpression" && parentNode.arguments.includes(current.node)) {
             const callee = parentNode.callee;
@@ -671,7 +768,17 @@ function placeFields(root, scopeBody, usagesByField, schemaFieldNames, reference
                 fields.push({ fieldName, status: "unresolved", reason: indirectUsage.reason, usages, knownField });
             }
             else {
-                fields.push({ fieldName, status: "unresolved", reason: "field is only referenced in guards/conditions, never directly rendered", usages, knownField });
+                // Every usage is guard-class (a truthiness/ternary/equality check) - the field
+                // only ever gates behavior or styling and is never itself shown. Same "nothing
+                // to place" situation as a reference/config field, just discovered through a
+                // different shape - not a tool failure needing manual attention.
+                fields.push({
+                    fieldName,
+                    status: "not-decoratable",
+                    reason: "used only in guards/conditions to drive logic or styling, never directly rendered",
+                    usages,
+                    knownField,
+                });
             }
         }
         else {
@@ -865,6 +972,7 @@ function analyzeListScopes(root, scopeBody, scopeFnNode, getContentListNames, re
         const fieldRootMatchers = direct ? [identifierFieldRoot(direct.fieldsBinding.localName)] : [memberFieldRoot(match.itemParamName, "fields")];
         const contentIdExpression = direct ? direct.contentIdBinding.expression : `${match.itemParamName}.contentID`;
         const fieldValueBindings = direct ? findSubsequentFieldValueBindings(root, callbackBody, direct.fieldsBinding.localName) : [];
+        fieldValueBindings.push(...findDerivedFieldValueBindings(root, callbackBody, fieldRootMatchers));
         const usagesByField = collectFieldUsages(root, callbackBody, fieldRootMatchers, fieldValueBindings);
         const fields = placeFields(root, callbackBody, usagesByField, schemaFieldNames, referenceCallNames);
         const componentRoots = findFunctionJsxRoots(root, match.callback);
@@ -955,13 +1063,14 @@ export function analyzeComponentFile(filePath, moduleName) {
     }
     const fieldsObjectNames = new Set(bindings.filter((b) => b.kind === "fieldsObject").map((b) => b.localName));
     const bodyNode = componentFn.node.body;
+    const fieldRootMatchers = Array.from(fieldsObjectNames).map(identifierFieldRoot);
     for (const fieldsLocalName of fieldsObjectNames) {
         bindings.push(...findSubsequentFieldValueBindings(root, bodyNode, fieldsLocalName));
     }
+    bindings.push(...findDerivedFieldValueBindings(root, bodyNode, fieldRootMatchers));
     const fieldValueBindings = bindings.filter((b) => b.kind === "fieldValue");
     const getContentListNames = importedLocalNames(root, (s) => /getContentList$/.test(s));
     const referenceCallNames = new Set([...getContentItemNames, ...getContentListNames]);
-    const fieldRootMatchers = Array.from(fieldsObjectNames).map(identifierFieldRoot);
     const usagesByField = collectFieldUsages(root, bodyNode, fieldRootMatchers, fieldValueBindings);
     const fields = placeFields(root, bodyNode, usagesByField, schemaFieldNames, referenceCallNames);
     const componentRoots = contentIdBinding ? findFunctionJsxRoots(root, componentFn, contentIdBinding.declaredAtLine) : [];

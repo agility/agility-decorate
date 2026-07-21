@@ -201,7 +201,7 @@ describe("field usage classification", () => {
 		expect(tagName(cTAbuttonText!.targetPaths![0])).toBe("Client");
 	});
 
-	it("marks a field unresolved when only ever used as a guard/condition", () => {
+	it("marks a field not-decoratable when only ever used as a guard/condition", () => {
 		const analysis = analyze(`
 			${IMPORT_GET_CONTENT_ITEM}
 			const X = async ({ module }: UnloadedModuleProps) => {
@@ -212,7 +212,25 @@ describe("field usage classification", () => {
 		`);
 
 		const imagePosition = analysis.fields.find((f) => f.fieldName === "imagePosition");
-		expect(imagePosition?.status).toBe("unresolved");
+		expect(imagePosition?.status).toBe("not-decoratable");
+	});
+
+	it("marks a field not-decoratable when only ever used in an equality comparison assigned to a style/logic toggle", () => {
+		// Regression test: `const darkMode = fields.darkMode === "true"` used only to drive
+		// conditional className/style logic elsewhere - the comparison result is a boolean,
+		// not the field's own value, so there's nothing to render or decorate.
+		const analysis = analyze(`
+			${IMPORT_GET_CONTENT_ITEM}
+			const X = async ({ module }: UnloadedModuleProps) => {
+				const { fields, contentID } = await getContentItem({ contentID: module.contentid })
+				const darkMode = fields.darkMode === "true"
+				return <div className={darkMode ? "bg-gray-900" : ""}>{contentID}</div>
+			}
+		`);
+
+		const darkMode = analysis.fields.find((f) => f.fieldName === "darkMode");
+		expect(darkMode?.status).toBe("not-decoratable");
+		expect(darkMode?.usages[0].reason).toMatch(/equality comparison/);
 	});
 
 	it("marks a field unresolved when its value is forwarded through a helper function", () => {

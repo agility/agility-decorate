@@ -105,9 +105,9 @@ function renderListScope(scope, rel, mode, lines, depth) {
         }
     }
     if (notDecoratable.length > 0) {
-        lines.push(c.dim(`${indent}  ℹ Reference fields (no direct rendering):`));
+        lines.push(c.dim(`${indent}  ℹ Not directly rendered:`));
         for (const f of notDecoratable)
-            lines.push(c.dim(`${indent}     - \`${f.fieldName}\``));
+            lines.push(c.dim(`${indent}     - \`${f.fieldName}\` — ${f.reason}`));
     }
     for (const nested of scope.nestedLists)
         renderListScope(nested, rel, mode, lines, depth + 1);
@@ -128,7 +128,7 @@ export function renderCoverageReport(analyses, mode = "dry") {
         lines.push(c.yellow(`- ⚠ ${totals.fieldsUnknownName} placed field(s) had a name not found in any local interface - double-check these`));
     }
     if (totals.fieldsNotDecoratable > 0) {
-        lines.push(c.dim(`- ℹ ${totals.fieldsNotDecoratable} field(s) are reference/config values (e.g. a getContentList referenceName) with no rendering of their own - excluded from coverage`));
+        lines.push(c.dim(`- ℹ ${totals.fieldsNotDecoratable} field(s) have no direct rendering (reference/config values, guard-only style or logic toggles, ...) - excluded from coverage`));
     }
     if (totals.componentsWithParseError > 0) {
         lines.push(c.yellow(`- ⚠ ${totals.componentsWithParseError} file(s) could not be analyzed - see below`));
@@ -178,7 +178,7 @@ export function renderCoverageReport(analyses, mode = "dry") {
             }
         }
         if (notDecoratable.length > 0) {
-            lines.push(c.dim("ℹ Reference fields (no direct rendering):"));
+            lines.push(c.dim("ℹ Not directly rendered:"));
             for (const f of notDecoratable)
                 lines.push(c.dim(`   - \`${f.fieldName}\` — ${f.reason}`));
         }
