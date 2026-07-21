@@ -11,27 +11,20 @@ function buildExpressionAttribute(name, expressionSource) {
     const statement = j(expressionSource).find(j.ExpressionStatement).get(0).node;
     return j.jsxAttribute(j.jsxIdentifier(name), j.jsxExpressionContainer(statement.expression));
 }
-/**
- * Mutates the AST nodes referenced by `analysis` in place (adding data-agility-*
- * JSX attributes) and returns the count of attributes actually added.
- *
- * Safe to call multiple times on the same analysis - already-decorated fields and
- * component roots are skipped upstream in analyze.ts, so this is idempotent at the
- * file level as long as the file is re-analyzed between runs.
- */
-export function applyDecorations(analysis) {
-    let componentAttributesAdded = 0;
-    let fieldAttributesAdded = 0;
-    if (analysis.contentIdBinding) {
-        for (const root of analysis.componentRoots) {
-            if (root.alreadyDecorated)
-                continue;
-            const openingElement = root.path.node.openingElement;
-            openingElement.attributes.push(buildExpressionAttribute("data-agility-component", analysis.contentIdBinding.expression));
-            componentAttributesAdded++;
-        }
+function applyComponentRoots(roots, contentIdExpression) {
+    let added = 0;
+    for (const root of roots) {
+        if (root.alreadyDecorated)
+            continue;
+        const openingElement = root.path.node.openingElement;
+        openingElement.attributes.push(buildExpressionAttribute("data-agility-component", contentIdExpression));
+        added++;
     }
-    for (const field of analysis.fields) {
+    return added;
+}
+function applyFieldPlacements(fields) {
+    let added = 0;
+    for (const field of fields) {
         if (field.status !== "placed" || !field.targetPaths?.length)
             continue;
         for (const targetPath of field.targetPaths) {
@@ -45,8 +38,37 @@ export function applyDecorations(analysis) {
             if (field.isHtml) {
                 openingElement.attributes.push(buildBooleanAttribute("data-agility-html"));
             }
-            fieldAttributesAdded++;
+            added++;
         }
+    }
+    return added;
+}
+/** Recurses into nested list scopes (a list item may itself contain another list). */
+function applyListScope(scope) {
+    let componentAttributesAdded = applyComponentRoots(scope.componentRoots, scope.contentIdExpression);
+    let fieldAttributesAdded = applyFieldPlacements(scope.fields);
+    for (const nested of scope.nestedLists) {
+        const counts = applyListScope(nested);
+        componentAttributesAdded += counts.componentAttributesAdded;
+        fieldAttributesAdded += counts.fieldAttributesAdded;
+    }
+    return { componentAttributesAdded, fieldAttributesAdded };
+}
+/**
+ * Mutates the AST nodes referenced by `analysis` in place (adding data-agility-*
+ * JSX attributes) and returns the count of attributes actually added.
+ *
+ * Safe to call multiple times on the same analysis - already-decorated fields and
+ * component roots are skipped upstream in analyze.ts, so this is idempotent at the
+ * file level as long as the file is re-analyzed between runs.
+ */
+export function applyDecorations(analysis) {
+    let componentAttributesAdded = analysis.contentIdBinding ? applyComponentRoots(analysis.componentRoots, analysis.contentIdBinding.expression) : 0;
+    let fieldAttributesAdded = applyFieldPlacements(analysis.fields);
+    for (const scope of analysis.listScopes ?? []) {
+        const counts = applyListScope(scope);
+        componentAttributesAdded += counts.componentAttributesAdded;
+        fieldAttributesAdded += counts.fieldAttributesAdded;
     }
     return { componentAttributesAdded, fieldAttributesAdded };
 }

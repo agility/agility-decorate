@@ -2,7 +2,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 import { Command } from "commander";
-import { analyzeComponentFile } from "./analyze.js";
+import { analyzeComponentFile, listScopeHasWork } from "./analyze.js";
 import { parseRegistry } from "./registry.js";
 import { renderCoverageReport, computeTotals, fieldUntaggedPercent } from "./report.js";
 import { decorateSource } from "./transform.js";
@@ -78,12 +78,19 @@ program
         analyses.push(analysis);
         if (analysis.parseError)
             continue;
-        const hasWork = analysis.componentRoots.some((r) => !r.alreadyDecorated) || analysis.fields.some((f) => f.status === "placed");
+        const hasWork = analysis.componentRoots.some((r) => !r.alreadyDecorated) ||
+            analysis.fields.some((f) => f.status === "placed") ||
+            (analysis.listScopes ?? []).some(listScopeHasWork);
         if (!hasWork)
             continue;
         const originalSource = readFileSync(entry.filePath, "utf-8");
         const { source: editedSource } = decorateSource(analysis);
-        if (!editedSource)
+        // A field can be marked "placed" yet still produce no actual edit - e.g. its
+        // target already carries a *different* data-agility-field value, so
+        // applyFieldPlacements correctly refuses to add a second, conflicting one.
+        // Without this check that phantom "placed" would rewrite (and recount as
+        // written) an unchanged file on every single run.
+        if (!editedSource || editedSource === originalSource)
             continue;
         const verification = verifyDiffDiscipline(originalSource, editedSource);
         if (!verification.ok) {
