@@ -329,7 +329,9 @@ function distinctAncestorNodes(path: any, count: number): any[] {
 	return result;
 }
 
-function classifyUsage(startPath: any): { renderClass: RenderClass; targetPath: any; reason?: string; isHtml: boolean; isAttributeUsage: boolean } {
+function classifyUsage(
+	startPath: any,
+): { renderClass: RenderClass; targetPath: any; reason?: string; isHtml: boolean; isAttributeUsage: boolean; indirectCalleeName?: string } {
 	let current = startPath;
 	let isHtml = false;
 
@@ -366,6 +368,7 @@ function classifyUsage(startPath: any): { renderClass: RenderClass; targetPath: 
 				isHtml,
 				isAttributeUsage: false,
 				reason: `value is passed as an argument to ${calleeName ? `${calleeName}()` : "a function call"} before being rendered`,
+				indirectCalleeName: calleeName ?? undefined,
 			};
 		}
 
@@ -605,7 +608,7 @@ function collectFieldUsages(
 				const fieldName = property.type === "Identifier" ? property.name : property.type === "StringLiteral" ? property.value : null;
 				if (!fieldName) return;
 
-				const { renderClass, targetPath, reason, isHtml, isAttributeUsage } = classifyUsage(path);
+				const { renderClass, targetPath, reason, isHtml, isAttributeUsage, indirectCalleeName } = classifyUsage(path);
 				pushUsage(fieldName, {
 					fieldName,
 					renderClass,
@@ -614,6 +617,7 @@ function collectFieldUsages(
 					reason,
 					path: targetPath,
 					isAttributeUsage,
+					indirectCalleeName,
 				});
 				if (isHtml) usagesByField.get(fieldName)!.at(-1)!.reason = usagesByField.get(fieldName)!.at(-1)!.reason ?? "html";
 			});
@@ -626,7 +630,7 @@ function collectFieldUsages(
 			.filter((path) => isWithin(path, scopeBody))
 			.forEach((path) => {
 				if (isBindingDeclarationSite(path)) return;
-				const { renderClass, targetPath, reason, isHtml, isAttributeUsage } = classifyUsage(path);
+				const { renderClass, targetPath, reason, isHtml, isAttributeUsage, indirectCalleeName } = classifyUsage(path);
 				pushUsage(fv.fieldName, {
 					fieldName: fv.fieldName,
 					renderClass,
@@ -635,6 +639,7 @@ function collectFieldUsages(
 					reason: isHtml ? "html" : reason,
 					path: targetPath,
 					isAttributeUsage,
+					indirectCalleeName,
 				});
 			});
 	}
@@ -642,8 +647,14 @@ function collectFieldUsages(
 	return usagesByField;
 }
 
-/** Turns classified usages into placements: already-decorated, unresolved (with a reason), or placed on one or more target elements. */
-function placeFields(root: ReturnType<typeof j>, scopeBody: any, usagesByField: Map<string, FieldUsage[]>, schemaFieldNames: string[] | null): FieldPlacement[] {
+/** Turns classified usages into placements: already-decorated, unresolved (with a reason), not-decoratable (a reference/config field), or placed on one or more target elements. */
+function placeFields(
+	root: ReturnType<typeof j>,
+	scopeBody: any,
+	usagesByField: Map<string, FieldUsage[]>,
+	schemaFieldNames: string[] | null,
+	referenceCallNames: Set<string>,
+): FieldPlacement[] {
 	const fields: FieldPlacement[] = [];
 	for (const [fieldName, usages] of usagesByField) {
 		const alreadyDecorated = fieldAlreadyDecorated(root, scopeBody, fieldName);
@@ -657,7 +668,21 @@ function placeFields(root: ReturnType<typeof j>, scopeBody: any, usagesByField: 
 		const indirectUsage = usages.find((u) => u.renderClass === "indirect");
 		const renderUsages = usages.filter((u) => u.renderClass === "render");
 
-		if (indirectUsage) {
+		if (indirectUsage && indirectUsage.indirectCalleeName && referenceCallNames.has(indirectUsage.indirectCalleeName)) {
+			// A reference/config field - e.g. `fields.testimonials.referencename` fed straight
+			// into `getContentList(...)`, or `fields.callout.contentid` into `getContentItem(...)`.
+			// It has no visual rendering of its own; the content it points to is decorated
+			// separately (as a list scope, or - for a single linked item - not yet at all).
+			// Reporting it as "unresolved" reads as a tool failure needing manual attention,
+			// when there's genuinely nothing to place.
+			fields.push({
+				fieldName,
+				status: "not-decoratable",
+				reason: `used only to configure a ${indirectUsage.indirectCalleeName}() call - not directly rendered itself`,
+				usages,
+				knownField,
+			});
+		} else if (indirectUsage) {
 			fields.push({ fieldName, status: "unresolved", reason: indirectUsage.reason, usages, knownField });
 		} else if (renderUsages.length === 0) {
 			fields.push({ fieldName, status: "unresolved", reason: "field is only referenced in guards/conditions, never directly rendered", usages, knownField });
@@ -810,7 +835,14 @@ function findMapCallbacks(root: ReturnType<typeof j>, scopeBody: any, scopeFnNod
  * shared field name (e.g. both have a "title") can never be conflated. A list item can
  * itself contain another list, handled by recursing into each callback's own body.
  */
-function analyzeListScopes(root: ReturnType<typeof j>, scopeBody: any, scopeFnNode: any, getContentListNames: Set<string>, schemaFieldNames: string[] | null): ListScope[] {
+function analyzeListScopes(
+	root: ReturnType<typeof j>,
+	scopeBody: any,
+	scopeFnNode: any,
+	getContentListNames: Set<string>,
+	referenceCallNames: Set<string>,
+	schemaFieldNames: string[] | null,
+): ListScope[] {
 	const listLocals = findGetContentListLocals(root, scopeBody, scopeFnNode, getContentListNames);
 	if (listLocals.size === 0) return [];
 	const itemsArrayLocals = findItemsArrayLocals(root, scopeBody, scopeFnNode, listLocals);
@@ -830,9 +862,9 @@ function analyzeListScopes(root: ReturnType<typeof j>, scopeBody: any, scopeFnNo
 		const fieldValueBindings = direct ? findSubsequentFieldValueBindings(root, callbackBody, direct.fieldsBinding.localName) : [];
 
 		const usagesByField = collectFieldUsages(root, callbackBody, fieldRootMatchers, fieldValueBindings);
-		const fields = placeFields(root, callbackBody, usagesByField, schemaFieldNames);
+		const fields = placeFields(root, callbackBody, usagesByField, schemaFieldNames, referenceCallNames);
 		const componentRoots = findFunctionJsxRoots(root, match.callback);
-		const nestedLists = analyzeListScopes(root, callbackBody, callbackNode, getContentListNames, schemaFieldNames);
+		const nestedLists = analyzeListScopes(root, callbackBody, callbackNode, getContentListNames, referenceCallNames, schemaFieldNames);
 
 		return { label: match.label, contentIdExpression, componentRoots, fields, nestedLists };
 	});
@@ -930,14 +962,16 @@ export function analyzeComponentFile(filePath: string, moduleName?: string): Com
 	}
 	const fieldValueBindings = bindings.filter((b) => b.kind === "fieldValue");
 
+	const getContentListNames = importedLocalNames(root, (s) => /getContentList$/.test(s));
+	const referenceCallNames = new Set([...getContentItemNames, ...getContentListNames]);
+
 	const fieldRootMatchers = Array.from(fieldsObjectNames).map(identifierFieldRoot);
 	const usagesByField = collectFieldUsages(root, bodyNode, fieldRootMatchers, fieldValueBindings);
-	const fields = placeFields(root, bodyNode, usagesByField, schemaFieldNames);
+	const fields = placeFields(root, bodyNode, usagesByField, schemaFieldNames, referenceCallNames);
 
 	const componentRoots = contentIdBinding ? findFunctionJsxRoots(root, componentFn, contentIdBinding.declaredAtLine) : [];
 
-	const getContentListNames = importedLocalNames(root, (s) => /getContentList$/.test(s));
-	const listScopes = analyzeListScopes(root, bodyNode, componentFn.node, getContentListNames, schemaFieldNames);
+	const listScopes = analyzeListScopes(root, bodyNode, componentFn.node, getContentListNames, referenceCallNames, schemaFieldNames);
 
 	return {
 		filePath,

@@ -14,6 +14,8 @@ function foldListScopeTotals(totals, scope) {
         }
         else if (field.status === "already-decorated")
             totals.fieldsAlreadyDecorated++;
+        else if (field.status === "not-decoratable")
+            totals.fieldsNotDecoratable++;
         else
             totals.fieldsUnresolved++;
     }
@@ -30,6 +32,7 @@ export function computeTotals(analyses) {
         fieldsAlreadyDecorated: 0,
         fieldsUnresolved: 0,
         fieldsUnknownName: 0,
+        fieldsNotDecoratable: 0,
     };
     for (const analysis of analyses) {
         if (analysis.parseError)
@@ -48,6 +51,8 @@ export function computeTotals(analyses) {
             }
             else if (field.status === "already-decorated")
                 totals.fieldsAlreadyDecorated++;
+            else if (field.status === "not-decoratable")
+                totals.fieldsNotDecoratable++;
             else
                 totals.fieldsUnresolved++;
         }
@@ -73,6 +78,7 @@ function renderListScope(scope, rel, mode, lines, depth) {
     const placed = scope.fields.filter((f) => f.status === "placed");
     const already = scope.fields.filter((f) => f.status === "already-decorated");
     const unresolved = scope.fields.filter((f) => f.status === "unresolved");
+    const notDecoratable = scope.fields.filter((f) => f.status === "not-decoratable");
     const rootsVerb = mode === "write" ? "newly decorated" : "decoratable";
     const fieldsHeader = mode === "write" ? "Newly decorated fields" : "Decoratable fields found";
     const rootsPlaced = scope.componentRoots.filter((r) => !r.alreadyDecorated).length;
@@ -98,6 +104,11 @@ function renderListScope(scope, rel, mode, lines, depth) {
             lines.push(c.yellow(`${indent}     - \`${f.fieldName}\` — ${f.reason ?? "could not determine a single render location"} `) + c.gray(`(${loc})`));
         }
     }
+    if (notDecoratable.length > 0) {
+        lines.push(c.dim(`${indent}  ℹ Reference fields (no direct rendering):`));
+        for (const f of notDecoratable)
+            lines.push(c.dim(`${indent}     - \`${f.fieldName}\``));
+    }
     for (const nested of scope.nestedLists)
         renderListScope(nested, rel, mode, lines, depth + 1);
 }
@@ -116,6 +127,9 @@ export function renderCoverageReport(analyses, mode = "dry") {
     if (totals.fieldsUnknownName > 0) {
         lines.push(c.yellow(`- ⚠ ${totals.fieldsUnknownName} placed field(s) had a name not found in any local interface - double-check these`));
     }
+    if (totals.fieldsNotDecoratable > 0) {
+        lines.push(c.dim(`- ℹ ${totals.fieldsNotDecoratable} field(s) are reference/config values (e.g. a getContentList referenceName) with no rendering of their own - excluded from coverage`));
+    }
     if (totals.componentsWithParseError > 0) {
         lines.push(c.yellow(`- ⚠ ${totals.componentsWithParseError} file(s) could not be analyzed - see below`));
     }
@@ -131,8 +145,14 @@ export function renderCoverageReport(analyses, mode = "dry") {
         const placed = analysis.fields.filter((f) => f.status === "placed");
         const already = analysis.fields.filter((f) => f.status === "already-decorated");
         const unresolved = analysis.fields.filter((f) => f.status === "unresolved");
+        const notDecoratable = analysis.fields.filter((f) => f.status === "not-decoratable");
         const listScopes = analysis.listScopes ?? [];
-        if (placed.length === 0 && already.length === 0 && unresolved.length === 0 && analysis.componentRoots.length === 0 && listScopes.length === 0) {
+        if (placed.length === 0 &&
+            already.length === 0 &&
+            unresolved.length === 0 &&
+            notDecoratable.length === 0 &&
+            analysis.componentRoots.length === 0 &&
+            listScopes.length === 0) {
             continue; // nothing relevant to report (e.g. a component with no module fields at all)
         }
         lines.push(c.bold(c.cyan(`## ${rel}${analysis.moduleName ? ` (${analysis.moduleName})` : ""}`)));
@@ -156,6 +176,11 @@ export function renderCoverageReport(analyses, mode = "dry") {
                 const loc = f.usages[0] ? `${rel}:${f.usages[0].line}` : rel;
                 lines.push(c.yellow(`   - \`${f.fieldName}\` — ${f.reason ?? "could not determine a single render location"} `) + c.gray(`(${loc})`));
             }
+        }
+        if (notDecoratable.length > 0) {
+            lines.push(c.dim("ℹ Reference fields (no direct rendering):"));
+            for (const f of notDecoratable)
+                lines.push(c.dim(`   - \`${f.fieldName}\` — ${f.reason}`));
         }
         for (const scope of listScopes)
             renderListScope(scope, rel, mode, lines, 0);

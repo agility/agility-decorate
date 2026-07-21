@@ -43,9 +43,12 @@ export interface FieldUsage {
 	path: any;
 	/** True if this usage backs a JSX attribute (`href={field.url}`) rather than JSX child content (`{field.text}`). An attribute-only field doesn't compete with other fields for the same element's children, so it's safe to tag an element even when other fields render inside it. */
 	isAttributeUsage?: boolean;
+	/** For an "indirect" usage that's a call argument, the callee's name (e.g. "getContentList") - lets callers recognize a reference/config field without re-parsing `reason`. */
+	indirectCalleeName?: string;
 }
 
-export type PlacementStatus = "placed" | "unresolved" | "already-decorated";
+/** "not-decoratable": the field has no direct visual rendering of its own - e.g. it's a reference/config value (a getContentList `referenceName` or getContentItem `contentID`) that only powers a separately-tracked linked list or item. Distinct from "unresolved" so it doesn't read as a tool failure needing manual attention. */
+export type PlacementStatus = "placed" | "unresolved" | "already-decorated" | "not-decoratable";
 
 export interface FieldPlacement {
 	fieldName: string;

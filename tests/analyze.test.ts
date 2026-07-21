@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { analyzeComponentFile } from "../src/analyze.js";
+import { computeTotals, fieldCoveragePercent } from "../src/report.js";
 import { writeTempComponent } from "./test-utils.js";
 
 let cleanup: (() => void) | null = null;
@@ -567,5 +568,80 @@ describe("list scopes (getContentList + .map())", () => {
 		const quote = scope.fields.find((f) => f.fieldName === "quote");
 		expect(quote?.status).toBe("placed");
 		expect(tagName(quote!.targetPaths![0])).toBe("p");
+	});
+});
+
+describe("reference/config fields", () => {
+	it("marks a getContentList referenceName field not-decoratable instead of unresolved", () => {
+		const analysis = analyze(`
+			${IMPORT_GET_CONTENT_ITEM}
+			${IMPORT_GET_CONTENT_LIST}
+			const X = async ({ module, languageCode }: UnloadedModuleProps) => {
+				const { fields, contentID } = await getContentItem({ contentID: module.contentid, languageCode })
+				const lstBlocks = await getContentList({ languageCode, referenceName: fields.blocksRef.referencename })
+				if (!lstBlocks) return null
+				const blocks = lstBlocks.items
+				return (
+					<div id={\`\${contentID}\`}>
+						{blocks.map((block) => <div key={block.contentID}><h4>{block.fields.title}</h4></div>)}
+					</div>
+				)
+			}
+		`);
+
+		const blocksRef = analysis.fields.find((f) => f.fieldName === "blocksRef");
+		expect(blocksRef?.status).toBe("not-decoratable");
+		expect(blocksRef?.reason).toMatch(/getContentList/);
+		expect(analysis.fields.some((f) => f.status === "unresolved")).toBe(false);
+	});
+
+	it("marks a getContentItem contentID field not-decoratable instead of unresolved", () => {
+		const analysis = analyze(`
+			${IMPORT_GET_CONTENT_ITEM}
+			const X = async ({ module, languageCode }: UnloadedModuleProps) => {
+				const { fields, contentID } = await getContentItem({ contentID: module.contentid, languageCode })
+				const linked = await getContentItem({ contentID: fields.linkedItem.contentid, languageCode })
+				return <div id={\`\${contentID}\`}>{linked?.fields.title}</div>
+			}
+		`);
+
+		const linkedItem = analysis.fields.find((f) => f.fieldName === "linkedItem");
+		expect(linkedItem?.status).toBe("not-decoratable");
+		expect(linkedItem?.reason).toMatch(/getContentItem/);
+	});
+
+	it("does not mark a field not-decoratable when passed to an unrelated function", () => {
+		// Regression guard: only getContentList/getContentItem callees qualify - a call to
+		// some other helper (shuffle, sampleSize, ...) must still read as a real gap.
+		const analysis = analyze(`
+			${IMPORT_GET_CONTENT_ITEM}
+			const X = async ({ module, languageCode }: UnloadedModuleProps) => {
+				const { fields, contentID } = await getContentItem({ contentID: module.contentid, languageCode })
+				const shuffled = shuffle(fields.items)
+				return <div id={\`\${contentID}\`}>{shuffled.map((x) => x)}</div>
+			}
+		`);
+
+		const items = analysis.fields.find((f) => f.fieldName === "items");
+		expect(items?.status).toBe("unresolved");
+	});
+
+	it("excludes not-decoratable fields from the coverage/untagged percentages", () => {
+		const analysis = analyze(`
+			${IMPORT_GET_CONTENT_ITEM}
+			${IMPORT_GET_CONTENT_LIST}
+			const X = async ({ module, languageCode }: UnloadedModuleProps) => {
+				const { fields, contentID } = await getContentItem({ contentID: module.contentid, languageCode })
+				const lstBlocks = await getContentList({ languageCode, referenceName: fields.blocksRef.referencename })
+				if (!lstBlocks) return null
+				const blocks = lstBlocks.items
+				return <div id={\`\${contentID}\`}>{blocks.map((block) => <div key={block.contentID}><h4>{block.fields.title}</h4></div>)}</div>
+			}
+		`);
+
+		const totals = computeTotals([analysis]);
+		expect(totals.fieldsNotDecoratable).toBe(1);
+		expect(totals.fieldsUnresolved).toBe(0);
+		expect(fieldCoveragePercent(totals)).toBe(100);
 	});
 });
