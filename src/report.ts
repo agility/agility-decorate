@@ -185,7 +185,7 @@ export function renderCoverageReport(analyses: ComponentAnalysis[], mode: Report
 		lines.push("");
 	}
 
-	lines.push(c.bold(c.cyan("Decoration coverage")));
+	lines.push(c.bold(c.cyan("## Decoration coverage report ##")));
 	lines.push(`- Components analyzed: ${totals.componentsAnalyzed}`);
 	lines.push(`- Component roots ${rootsVerb}: ${c.green(String(totals.componentRootsPlaced))}`);
 	lines.push(`- Component roots already decorated: ${c.gray(String(totals.componentRootsAlreadyDecorated))}`);
