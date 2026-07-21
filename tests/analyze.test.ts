@@ -168,6 +168,39 @@ describe("field usage classification", () => {
 		expect(tagline?.status).toBe("placed");
 	});
 
+	it("does not mistake an object-literal property key for a usage of a same-named field-value binding", () => {
+		// Regression test for a real bug found on a live site: `const { caseStudies } =
+		// fields` destructures a field-value binding, but `{ caseStudies: someOtherThing }`
+		// elsewhere in the file is just an unrelated object literal property named the same
+		// - not a read of that variable at all. The bare-identifier usage scan used to treat
+		// this coincidental name match as a genuine render usage, incorrectly placing
+		// data-agility-field="caseStudies" on whatever element the object got spread onto,
+		// even though the field's only *real* usage (as getContentList's referenceName)
+		// should make it not-decoratable instead.
+		const analysis = analyze(`
+			${IMPORT_GET_CONTENT_ITEM}
+			${IMPORT_GET_CONTENT_LIST}
+			const X = async ({ module, languageCode }: UnloadedModuleProps) => {
+				const { fields, contentID } = await getContentItem({ contentID: module.contentid, languageCode })
+				const { caseStudies, cTAbuttonText } = fields
+				const lstCaseStudies = await getContentList({ referenceName: caseStudies.referencename, languageCode })
+				const minCaseStudies = lstCaseStudies?.items ?? []
+				return (
+					<div id={\`\${contentID}\`}>
+						<Client {...{ caseStudies: minCaseStudies, cTAbuttonText }} />
+					</div>
+				)
+			}
+		`);
+
+		const caseStudiesField = analysis.fields.find((f) => f.fieldName === "caseStudies");
+		expect(caseStudiesField?.status).toBe("not-decoratable");
+
+		const cTAbuttonText = analysis.fields.find((f) => f.fieldName === "cTAbuttonText");
+		expect(cTAbuttonText?.status).toBe("placed");
+		expect(tagName(cTAbuttonText!.targetPaths![0])).toBe("Client");
+	});
+
 	it("marks a field unresolved when only ever used as a guard/condition", () => {
 		const analysis = analyze(`
 			${IMPORT_GET_CONTENT_ITEM}
@@ -668,6 +701,28 @@ describe("reference/config fields", () => {
 		expect(totals.fieldsUnresolved).toBe(0);
 		expect(fieldCoveragePercent(totals)).toBe(100);
 	});
+
+	it("prefers the getContentList/getContentItem reason when a field has multiple indirect usages", () => {
+		// Regression test: a config field can be forwarded to getContentList in more than
+		// one indirect way (e.g. once directly as referenceName, once routed through an
+		// intermediate filter object) - whichever qualifies it as a reference field must win
+		// over a generic "no containing JSX element found" reason, regardless of which
+		// indirect usage the source happens to declare first.
+		const analysis = analyze(`
+			${IMPORT_GET_CONTENT_ITEM}
+			${IMPORT_GET_CONTENT_LIST}
+			const X = async ({ module, languageCode }: UnloadedModuleProps) => {
+				const { fields, contentID } = await getContentItem({ contentID: module.contentid, languageCode })
+				const f = { operator: "in", value: \`"\${fields.caseStudies.sortids}"\` }
+				const lstCaseStudies = await getContentList({ referenceName: fields.caseStudies.referencename, filters: [f] })
+				return <div id={\`\${contentID}\`}>{lstCaseStudies?.items.length}</div>
+			}
+		`);
+
+		const caseStudies = analysis.fields.find((f) => f.fieldName === "caseStudies");
+		expect(caseStudies?.status).toBe("not-decoratable");
+		expect(caseStudies?.reason).toMatch(/getContentList/);
+	});
 });
 
 describe("conflicting existing data-agility-field", () => {
@@ -709,5 +764,55 @@ describe("conflicting existing data-agility-field", () => {
 
 		const featuredImage = analysis.fields.find((f) => f.fieldName === "featuredImage");
 		expect(featuredImage?.status).toBe("already-decorated");
+	});
+});
+
+describe("two different fields resolving to the same target", () => {
+	it("leaves the second field unresolved instead of falsely placing both when two fields share one target element", () => {
+		// Regression test for a real bug found on a live site: two entirely different,
+		// genuinely-used fields (both spread as props onto one client component) both
+		// resolve their render target to the *same* JSX element. Since only one
+		// data-agility-field attribute can live on one element, marking both "placed" was a
+		// lie - applyFieldPlacements silently no-ops the second one, so every run would
+		// re-report it as freshly placed forever, exactly like the pre-existing-attribute
+		// conflict case, just discovered from within the same analysis pass instead of
+		// against something already on disk.
+		const analysis = analyze(`
+			${IMPORT_GET_CONTENT_ITEM}
+			const X = async ({ module }: UnloadedModuleProps) => {
+				const { fields, contentID } = await getContentItem({ contentID: module.contentid })
+				return (
+					<div id={\`\${contentID}\`}>
+						<Client {...{ group1Title: fields.group1Title, group2Title: fields.group2Title }} />
+					</div>
+				)
+			}
+		`);
+
+		const group1Title = analysis.fields.find((f) => f.fieldName === "group1Title");
+		expect(group1Title?.status).toBe("placed");
+		expect(tagName(group1Title!.targetPaths![0])).toBe("Client");
+
+		const group2Title = analysis.fields.find((f) => f.fieldName === "group2Title");
+		expect(group2Title?.status).toBe("unresolved");
+		expect(group2Title?.reason).toMatch(/also claimed by field "group1Title"/);
+	});
+
+	it("does not falsely flag a collision when two fields resolve to different elements", () => {
+		const analysis = analyze(`
+			${IMPORT_GET_CONTENT_ITEM}
+			const X = async ({ module }: UnloadedModuleProps) => {
+				const { fields, contentID } = await getContentItem({ contentID: module.contentid })
+				return (
+					<div id={\`\${contentID}\`}>
+						<h1>{fields.title}</h1>
+						<p>{fields.description}</p>
+					</div>
+				)
+			}
+		`);
+
+		expect(analysis.fields.find((f) => f.fieldName === "title")?.status).toBe("placed");
+		expect(analysis.fields.find((f) => f.fieldName === "description")?.status).toBe("placed");
 	});
 });

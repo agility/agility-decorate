@@ -275,6 +275,25 @@ function isBindingDeclarationSite(path) {
     const isVariableDeclaratorId = parent.type === "VariableDeclarator" && parent.id === path.node;
     return inDestructureProperty || isPatternItself || isVariableDeclaratorId;
 }
+const PROPERTY_KEY_PARENT_TYPES = new Set(["ObjectProperty", "Property", "TSPropertySignature", "TSMethodSignature", "ClassProperty", "PropertyDefinition"]);
+/**
+ * True if `path` is merely a *key* - an object literal property name, an interface/type
+ * member name, a class property name - that happens to share text with a field-value
+ * binding's local variable name, rather than an actual read of that variable. `{
+ * caseStudies: minCaseStudies }` has a property named "caseStudies" that has nothing to
+ * do with a same-named local variable elsewhere in scope; matching bare identifiers by
+ * name alone (as the field-value-binding scan does) would otherwise mistake this label
+ * for a genuine usage. For a shorthand property (`{ caseStudies }`), Babel emits two
+ * distinct Identifier nodes for the same token - the `value` node (not excluded here)
+ * already captures the real usage, so excluding the `key` node here just avoids
+ * double-counting the same occurrence, not losing it.
+ */
+function isPropertyKeyNode(path) {
+    const parent = path.parentPath?.node;
+    if (!parent)
+        return false;
+    return PROPERTY_KEY_PARENT_TYPES.has(parent.type) && parent.key === path.node;
+}
 /**
  * The next `count` structurally distinct ancestor nodes above `path`, by node identity.
  * ast-types inserts an extra NodePath hop for array-valued properties (e.g.
@@ -584,7 +603,7 @@ function collectFieldUsages(root, scopeBody, fieldRootMatchers, fieldValueBindin
             .find(j.Identifier, { name: fv.localName })
             .filter((path) => isWithin(path, scopeBody))
             .forEach((path) => {
-            if (isBindingDeclarationSite(path))
+            if (isBindingDeclarationSite(path) || isPropertyKeyNode(path))
                 return;
             const { renderClass, targetPath, reason, isHtml, isAttributeUsage, indirectCalleeName } = classifyUsage(path);
             pushUsage(fv.fieldName, {
@@ -604,6 +623,14 @@ function collectFieldUsages(root, scopeBody, fieldRootMatchers, fieldValueBindin
 /** Turns classified usages into placements: already-decorated, unresolved (with a reason), not-decoratable (a reference/config field), or placed on one or more target elements. */
 function placeFields(root, scopeBody, usagesByField, schemaFieldNames, referenceCallNames) {
     const fields = [];
+    // Tracks which field has already claimed each target node within this same scope, so a
+    // second field that independently (and correctly) resolves to the identical element -
+    // e.g. two scalar fields both spread onto one client component's props, as in
+    // `{...{ group1Title: fields.group1Title, group2Title: fields.group2Title }}` - doesn't
+    // get falsely reported as "placed" when only one data-agility-field can actually land
+    // there. First-claimed wins, matching applyFieldPlacements' own first-write-wins
+    // mutation order.
+    const claimedTargets = new Map();
     for (const [fieldName, usages] of usagesByField) {
         const alreadyDecorated = fieldAlreadyDecorated(root, scopeBody, fieldName);
         const knownField = schemaFieldNames ? schemaFieldNames.includes(fieldName) : true;
@@ -611,7 +638,14 @@ function placeFields(root, scopeBody, usagesByField, schemaFieldNames, reference
             fields.push({ fieldName, status: "already-decorated", usages, knownField });
             continue;
         }
-        const indirectUsage = usages.find((u) => u.renderClass === "indirect");
+        // A field can have several indirect usages (e.g. a config value fed to both
+        // getContentList's referenceName and, via some other route, one of its other
+        // options) - prefer whichever one identifies it as a reference/config field, so
+        // that classification wins regardless of which usage the source happens to put
+        // first, rather than reporting a less useful generic reason by coincidence of
+        // discovery order.
+        const indirectUsage = usages.find((u) => u.renderClass === "indirect" && u.indirectCalleeName && referenceCallNames.has(u.indirectCalleeName)) ??
+            usages.find((u) => u.renderClass === "indirect");
         const renderUsages = usages.filter((u) => u.renderClass === "render");
         // A field can easily have an indirect usage (e.g. building a derived value) *and* a
         // genuine render usage elsewhere (e.g. also shown directly in an <h3>) - the render
@@ -657,6 +691,7 @@ function placeFields(root, scopeBody, usagesByField, schemaFieldNames, reference
             const conflictingFieldName = targets
                 .map((t) => existingFieldAttributeValue(t.node))
                 .find((existing) => existing !== null && existing !== fieldName);
+            const claimedByOtherField = targets.map((t) => claimedTargets.get(t.node)).find((claimant) => claimant !== undefined);
             if (targets.length === 0) {
                 fields.push({ fieldName, status: "unresolved", reason: "rendered in multiple places with no common enclosing element", usages, knownField });
             }
@@ -673,6 +708,21 @@ function placeFields(root, scopeBody, usagesByField, schemaFieldNames, reference
                     knownField,
                 });
             }
+            else if (claimedByOtherField) {
+                // A different field, processed earlier in this same pass, already resolved to
+                // this identical element - e.g. two scalar fields both spread onto one client
+                // component's props. Only one data-agility-field attribute can live on one
+                // element, so whichever field got here first wins; reporting this one as
+                // "placed" too would be a lie; the content model needs separate elements for
+                // each field to fully resolve this.
+                fields.push({
+                    fieldName,
+                    status: "unresolved",
+                    reason: `target element is also claimed by field "${claimedByOtherField}" - only one data-agility-field can go on one element`,
+                    usages,
+                    knownField,
+                });
+            }
             else if (hasChildPositionUsage && targets.some((t) => ancestorSwallowsOtherField(t.node, fieldName, usagesByField))) {
                 fields.push({
                     fieldName,
@@ -683,6 +733,8 @@ function placeFields(root, scopeBody, usagesByField, schemaFieldNames, reference
                 });
             }
             else {
+                for (const t of targets)
+                    claimedTargets.set(t.node, fieldName);
                 fields.push({ fieldName, status: "placed", targetPaths: targets, isHtml, usages, knownField });
             }
         }
