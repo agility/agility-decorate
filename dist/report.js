@@ -118,21 +118,8 @@ export function renderCoverageReport(analyses, mode = "dry") {
     const rootsVerb = mode === "write" ? "newly decorated" : "decoratable";
     const fieldsVerb = mode === "write" ? "newly placed" : "decoratable";
     const fieldsHeader = mode === "write" ? "Newly decorated fields" : "Decoratable fields found";
-    lines.push(c.bold(c.cyan("Agility Web Studio decoration coverage")));
-    lines.push("");
-    lines.push(`- Components analyzed: ${totals.componentsAnalyzed}`);
-    lines.push(`- Component roots ${rootsVerb}: ${c.green(String(totals.componentRootsPlaced))}`);
-    lines.push(`- Component roots already decorated: ${c.gray(String(totals.componentRootsAlreadyDecorated))}`);
-    lines.push(`- Field coverage: ${c.bold(`${fieldCoveragePercent(totals)}%`)} (${c.green(`${totals.fieldsPlaced} ${fieldsVerb}`)} + ${c.gray(`${totals.fieldsAlreadyDecorated} already decorated`)} / ${totals.fieldsPlaced + totals.fieldsAlreadyDecorated + totals.fieldsUnresolved} total field usages found)`);
-    if (totals.fieldsUnknownName > 0) {
-        lines.push(c.yellow(`- ⚠ ${totals.fieldsUnknownName} placed field(s) had a name not found in any local interface - double-check these`));
-    }
-    if (totals.fieldsNotDecoratable > 0) {
-        lines.push(c.dim(`- ℹ ${totals.fieldsNotDecoratable} field(s) have no direct rendering (reference/config values, guard-only style or logic toggles, ...) - excluded from coverage`));
-    }
-    if (totals.componentsWithParseError > 0) {
-        lines.push(c.yellow(`- ⚠ ${totals.componentsWithParseError} file(s) could not be analyzed - see below`));
-    }
+    lines.push(c.bold(c.cyan("Agility Web Studio Decoration Report")));
+    lines.push(c.dim(mode === "write" ? "Applying data-agility-* attributes..." : "Scanning for data-agility-* attributes..."));
     lines.push("");
     for (const analysis of analyses) {
         const rel = analysis.filePath;
@@ -185,6 +172,20 @@ export function renderCoverageReport(analyses, mode = "dry") {
         for (const scope of listScopes)
             renderListScope(scope, rel, mode, lines, 0);
         lines.push("");
+    }
+    lines.push(c.bold(c.cyan("## Decoration coverage report ##")));
+    lines.push(`- Components analyzed: ${totals.componentsAnalyzed}`);
+    lines.push(`- Component roots ${rootsVerb}: ${c.green(String(totals.componentRootsPlaced))}`);
+    lines.push(`- Component roots already decorated: ${c.gray(String(totals.componentRootsAlreadyDecorated))}`);
+    lines.push(`- Field coverage: ${c.bold(`${fieldCoveragePercent(totals)}%`)} (${c.green(`${totals.fieldsPlaced} ${fieldsVerb}`)} + ${c.gray(`${totals.fieldsAlreadyDecorated} already decorated`)} / ${totals.fieldsPlaced + totals.fieldsAlreadyDecorated + totals.fieldsUnresolved} total field usages found)`);
+    if (totals.fieldsUnknownName > 0) {
+        lines.push(c.yellow(`- ⚠ ${totals.fieldsUnknownName} placed field(s) had a name not found in any local interface - double-check these`));
+    }
+    if (totals.fieldsNotDecoratable > 0) {
+        lines.push(c.dim(`- ℹ ${totals.fieldsNotDecoratable} field(s) have no direct rendering (reference/config values, guard-only style or logic toggles, ...) - excluded from coverage`));
+    }
+    if (totals.componentsWithParseError > 0) {
+        lines.push(c.yellow(`- ⚠ ${totals.componentsWithParseError} file(s) could not be analyzed - see above`));
     }
     return lines.join("\n");
 }
