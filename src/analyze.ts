@@ -675,24 +675,30 @@ function placeFields(
 		const indirectUsage = usages.find((u) => u.renderClass === "indirect");
 		const renderUsages = usages.filter((u) => u.renderClass === "render");
 
-		if (indirectUsage && indirectUsage.indirectCalleeName && referenceCallNames.has(indirectUsage.indirectCalleeName)) {
-			// A reference/config field - e.g. `fields.testimonials.referencename` fed straight
-			// into `getContentList(...)`, or `fields.callout.contentid` into `getContentItem(...)`.
-			// It has no visual rendering of its own; the content it points to is decorated
-			// separately (as a list scope, or - for a single linked item - not yet at all).
-			// Reporting it as "unresolved" reads as a tool failure needing manual attention,
-			// when there's genuinely nothing to place.
-			fields.push({
-				fieldName,
-				status: "not-decoratable",
-				reason: `used only to configure a ${indirectUsage.indirectCalleeName}() call - not directly rendered itself`,
-				usages,
-				knownField,
-			});
-		} else if (indirectUsage) {
-			fields.push({ fieldName, status: "unresolved", reason: indirectUsage.reason, usages, knownField });
-		} else if (renderUsages.length === 0) {
-			fields.push({ fieldName, status: "unresolved", reason: "field is only referenced in guards/conditions, never directly rendered", usages, knownField });
+		// A field can easily have an indirect usage (e.g. building a derived value) *and* a
+		// genuine render usage elsewhere (e.g. also shown directly in an <h3>) - the render
+		// usage should win. Only fall back to the indirect/guard-only reasons when there is
+		// no render usage to place at all.
+		if (renderUsages.length === 0) {
+			if (indirectUsage && indirectUsage.indirectCalleeName && referenceCallNames.has(indirectUsage.indirectCalleeName)) {
+				// A reference/config field - e.g. `fields.testimonials.referencename` fed straight
+				// into `getContentList(...)`, or `fields.callout.contentid` into `getContentItem(...)`.
+				// It has no visual rendering of its own; the content it points to is decorated
+				// separately (as a list scope, or - for a single linked item - not yet at all).
+				// Reporting it as "unresolved" reads as a tool failure needing manual attention,
+				// when there's genuinely nothing to place.
+				fields.push({
+					fieldName,
+					status: "not-decoratable",
+					reason: `used only to configure a ${indirectUsage.indirectCalleeName}() call - not directly rendered itself`,
+					usages,
+					knownField,
+				});
+			} else if (indirectUsage) {
+				fields.push({ fieldName, status: "unresolved", reason: indirectUsage.reason, usages, knownField });
+			} else {
+				fields.push({ fieldName, status: "unresolved", reason: "field is only referenced in guards/conditions, never directly rendered", usages, knownField });
+			}
 		} else {
 			const isHtml = usages.some((u) => u.reason === "html");
 			const renderPaths = renderUsages.map((u) => u.path);

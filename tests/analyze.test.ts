@@ -197,6 +197,30 @@ describe("field usage classification", () => {
 		expect(link?.reason).toMatch(/renderLink/);
 	});
 
+	it("places a field that has both an indirect usage and a genuine render usage elsewhere", () => {
+		// Regression test: a field forwarded through a helper (e.g. building a derived
+		// value) used to unconditionally win over a perfectly good render usage of the
+		// same field elsewhere in the component, marking it unresolved when it should
+		// have just been placed on the element that renders it directly.
+		const analysis = analyze(`
+			${IMPORT_GET_CONTENT_ITEM}
+			const X = async ({ module }: UnloadedModuleProps) => {
+				const { fields, contentID } = await getContentItem({ contentID: module.contentid })
+				const initial = fields.title.charAt(0).toUpperCase()
+				return (
+					<div>
+						<span>{initial}</span>
+						<h3>{fields.title}</h3>
+					</div>
+				)
+			}
+		`);
+
+		const title = analysis.fields.find((f) => f.fieldName === "title");
+		expect(title?.status).toBe("placed");
+		expect(tagName(title!.targetPaths![0])).toBe("h3");
+	});
+
 	it("recognizes renderHTML as a passthrough and flags the field as html", () => {
 		const analysis = analyze(`
 			import { renderHTML } from "@agility/nextjs"
