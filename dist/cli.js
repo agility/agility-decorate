@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { Command } from "commander";
 import { analyzeComponentFile, listScopeHasWork } from "./analyze.js";
 import { parseRegistry } from "./registry.js";
@@ -8,8 +9,16 @@ import { renderCoverageReport, computeTotals, fieldUntaggedPercent } from "./rep
 import { decorateSource } from "./transform.js";
 import { verifyDiffDiscipline } from "./verify.js";
 import { c } from "./colors.js";
+// package.json lives one directory up from this file, whether running compiled
+// (dist/cli.js) or straight from source via tsx (src/cli.ts) - both sit directly under
+// the repo root alongside it.
+const packageDir = dirname(fileURLToPath(import.meta.url));
+const { version } = JSON.parse(readFileSync(resolve(packageDir, "../package.json"), "utf-8"));
 const program = new Command();
-program.name("agility-decorate").description("Auto-decorate an Agility CMS Next.js site with data-agility-* Web Studio attributes.");
+program
+    .name("agility-decor")
+    .description("Auto-decorate an Agility CMS Next.js site with data-agility-* Web Studio attributes.")
+    .version(version);
 /** Walks up from the registry file looking for the site's package.json, so reported paths can be relative to it instead of absolute. */
 function findProjectRoot(startDir) {
     let dir = startDir;
