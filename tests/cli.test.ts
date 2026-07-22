@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,6 +16,12 @@ afterEach(() => {
 
 function runApply(registryPath: string): string {
 	return execFileSync(tsxPath, [cliPath, "apply", "--registry", registryPath, "--write"], { encoding: "utf-8" });
+}
+
+function runClear(dir: string, opts: { write: boolean } = { write: false }): string {
+	const args = [cliPath, "clear", "--dir", dir];
+	if (opts.write) args.push("--write");
+	return execFileSync(tsxPath, args, { encoding: "utf-8" });
 }
 
 function writeFixtureSite(componentSource: string): { registryPath: string; componentPath: string } {
@@ -39,6 +45,19 @@ function writeFixtureSite(componentSource: string): { registryPath: string; comp
 	writeFileSync(componentPath, componentSource, "utf-8");
 
 	return { registryPath, componentPath };
+}
+
+function writeFixtureDir(files: Record<string, string>): { dir: string } {
+	const dir = mkdtempSync(join(tmpdir(), "agility-decorate-cli-clear-test-"));
+	cleanup = () => rmSync(dir, { recursive: true, force: true });
+
+	for (const [relativePath, contents] of Object.entries(files)) {
+		const filePath = join(dir, relativePath);
+		mkdirSync(join(filePath, ".."), { recursive: true });
+		writeFileSync(filePath, contents, "utf-8");
+	}
+
+	return { dir };
 }
 
 describe("apply --write idempotency", () => {
@@ -84,5 +103,64 @@ describe("apply --write idempotency", () => {
 
 		const second = runApply(registryPath);
 		expect(second).toMatch(/Wrote 0 file\(s\)/);
+	});
+});
+
+describe("clear", () => {
+	function decoratedComponent() {
+		return `
+			const X = () => (
+				<div className="wrapper" data-agility-component={contentID}>
+					<h1 data-agility-field="title">{fields.title}</h1>
+					<div data-agility-field="body" data-agility-html dangerouslySetInnerHTML={renderHTML(fields.body)} />
+				</div>
+			)
+			export default X
+		`;
+	}
+
+	it("dry-run reports what would be cleared without writing", () => {
+		const { dir } = writeFixtureDir({ "X.tsx": decoratedComponent() });
+
+		const output = runClear(dir);
+
+		expect(output).toMatch(/Dry run - no files written/);
+		expect(output).toMatch(/would clear/);
+		expect(readFileSync(join(dir, "X.tsx"), "utf-8")).toContain("data-agility-component");
+	});
+
+	it("--write removes all data-agility-* attributes but leaves other attributes intact", () => {
+		const { dir } = writeFixtureDir({ "X.tsx": decoratedComponent() });
+
+		const output = runClear(dir, { write: true });
+		expect(output).toMatch(/Cleared 4 attribute\(s\) across 1 file\(s\)/);
+
+		const cleared = readFileSync(join(dir, "X.tsx"), "utf-8");
+		expect(cleared).not.toContain("data-agility-component");
+		expect(cleared).not.toContain("data-agility-field");
+		expect(cleared).not.toContain("data-agility-html");
+		expect(cleared).toContain('className="wrapper"');
+	});
+
+	it("is idempotent - a second --write run finds nothing left to clear", () => {
+		const { dir } = writeFixtureDir({ "X.tsx": decoratedComponent() });
+
+		runClear(dir, { write: true });
+		const second = runClear(dir, { write: true });
+
+		expect(second).toMatch(/Cleared 0 attribute\(s\) across 0 file\(s\)/);
+	});
+
+	it("recurses into subdirectories and skips node_modules", () => {
+		const { dir } = writeFixtureDir({
+			"components/Nested.tsx": decoratedComponent(),
+			"node_modules/some-dep/Ignored.tsx": decoratedComponent(),
+		});
+
+		const output = runClear(dir, { write: true });
+
+		expect(output).toMatch(/Cleared 4 attribute\(s\) across 1 file\(s\)/);
+		expect(readFileSync(join(dir, "components/Nested.tsx"), "utf-8")).not.toContain("data-agility-component");
+		expect(readFileSync(join(dir, "node_modules/some-dep/Ignored.tsx"), "utf-8")).toContain("data-agility-component");
 	});
 });

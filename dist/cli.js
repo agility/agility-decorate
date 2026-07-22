@@ -2,10 +2,11 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 import { Command } from "commander";
+import fg from "fast-glob";
 import { analyzeComponentFile, listScopeHasWork } from "./analyze.js";
 import { parseRegistry } from "./registry.js";
 import { renderCoverageReport, computeTotals, fieldUntaggedPercent } from "./report.js";
-import { decorateSource } from "./transform.js";
+import { clearSource, decorateSource } from "./transform.js";
 import { verifyDiffDiscipline } from "./verify.js";
 import { c } from "./colors.js";
 const program = new Command();
@@ -135,5 +136,49 @@ program
         console.log(c.green(`\n✔ No drift - everything resolvable is already decorated.${unresolvedSuffix}`));
     }
 });
-program.parse();
+program
+    .command("clear")
+    .description("Remove all data-agility-* Web Studio attributes from every .ts/.tsx file under a directory.")
+    .requiredOption("--dir <path>", "directory to scan for .ts/.tsx files")
+    .option("--write", "write changes to disk (default is dry-run)", false)
+    .action(async (opts) => {
+    const targetDir = resolve(opts.dir);
+    const files = await fg("**/*.{tsx,ts}", {
+        cwd: targetDir,
+        absolute: true,
+        ignore: ["**/node_modules/**", "**/dist/**", "**/build/**", "**/.next/**"],
+    });
+    let filesChanged = 0;
+    let attributesRemoved = 0;
+    let filesFailedVerification = 0;
+    for (const file of files) {
+        const displayPath = toDisplayPath(file, targetDir);
+        const originalSource = readFileSync(file, "utf-8");
+        const { source: editedSource, attributesRemoved: removedHere } = clearSource(originalSource);
+        if (removedHere === 0)
+            continue;
+        const verification = verifyDiffDiscipline(originalSource, editedSource);
+        if (!verification.ok) {
+            filesFailedVerification++;
+            console.error(c.red(`✖ ${displayPath}: verification failed${verification.at ? ` at ${verification.at}` : ""}${verification.error ? ` (${verification.error})` : ""} - not clearing`));
+            continue;
+        }
+        filesChanged++;
+        attributesRemoved += removedHere;
+        console.log(`${opts.write ? c.green("✔ cleared") : c.dim("would clear")} ${displayPath}: ${removedHere} attribute(s)`);
+        if (opts.write) {
+            writeFileSync(file, editedSource, "utf-8");
+        }
+    }
+    console.log("");
+    if (opts.write) {
+        console.log(c.green(`Cleared ${attributesRemoved} attribute(s) across ${filesChanged} file(s).`) + " Review with `git diff` before committing.");
+    }
+    else {
+        console.log(c.dim(`Dry run - no files written. Re-run with --write to apply. (${filesChanged} file(s), ${attributesRemoved} attribute(s) would be cleared; ${filesFailedVerification} file(s) would fail verification.)`));
+    }
+    if (filesFailedVerification > 0)
+        process.exitCode = 1;
+});
+await program.parseAsync();
 //# sourceMappingURL=cli.js.map

@@ -67,6 +67,27 @@ ag-decor check --registry /path/to/site/components/agility-components/index.ts
 Always review with `git diff` after `--write` before committing, on a clean
 working tree so you have an easy way back out.
 
+### Removing attributes
+
+`clear` is the inverse of `apply`: it strips every `data-agility-*` attribute
+back out. Unlike the other commands it doesn't need a registry - it walks
+every `.ts`/`.tsx` file under a directory directly (skipping
+`node_modules`/`dist`/`build`/`.next`), so it can undo decoration across a
+whole codebase in one pass, whether or not those files are registered
+components.
+
+```bash
+# Dry run: reports what would be cleared, without touching disk.
+ag-decor clear --dir /path/to/site
+
+# Actually remove the attributes.
+ag-decor clear --dir /path/to/site --write
+```
+
+Each edit goes through the same verifier as `apply` - a file is only written
+if the diff is confirmed to be nothing but `data-agility-*` attribute
+removals.
+
 ### Reading the report
 
 Each component gets a **binding pattern** - which content-fetching convention

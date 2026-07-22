@@ -5,7 +5,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import fg from "fast-glob";
 
-import { j } from "../src/parser.js";
+import { clearSource } from "../src/transform.js";
 
 const targetDir = process.argv[2];
 if (!targetDir) {
@@ -17,24 +17,13 @@ const files = await fg("**/*.{tsx,ts}", { cwd: resolve(targetDir), absolute: tru
 let totalStripped = 0;
 
 for (const file of files) {
-	const source = readFileSync(file, "utf-8");
-	const root = j(source);
-	let stripped = 0;
+	const original = readFileSync(file, "utf-8");
+	const { source, attributesRemoved } = clearSource(original);
 
-	root.find(j.JSXOpeningElement).forEach((path) => {
-		const attributes = path.node.attributes ?? [];
-		const before = attributes.length;
-		path.node.attributes = attributes.filter((a: any) => {
-			const name = a.name?.name;
-			return !(a.type === "JSXAttribute" && typeof name === "string" && name.startsWith("data-agility-"));
-		});
-		stripped += before - path.node.attributes.length;
-	});
-
-	if (stripped > 0) {
-		writeFileSync(file, root.toSource(), "utf-8");
-		console.log(`${file}: stripped ${stripped} attribute(s)`);
-		totalStripped += stripped;
+	if (attributesRemoved > 0) {
+		writeFileSync(file, source, "utf-8");
+		console.log(`${file}: stripped ${attributesRemoved} attribute(s)`);
+		totalStripped += attributesRemoved;
 	}
 }
 
