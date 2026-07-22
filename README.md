@@ -94,6 +94,16 @@ directly or via `.items.map(...)` on an intermediate variable) are decorated
 independently of the component's own fields, even if they share a name. A
 list item can itself contain another list; nesting is handled recursively.
 
+A list item's root is tagged with `data-agility-nested-listitem` (the item's
+own contentID, e.g. `item.contentID`) - **not** `data-agility-component`. A
+list item is never its own page module (it has no per-instance container of
+its own), so tagging it with a plain `data-agility-component` routes Web
+Studio's click-to-edit through a route that only resolves a single item and
+silently opens a blank "new content item" screen instead of the clicked item.
+If a list item already carries a stale `data-agility-component` from an
+older decoration pass, it's replaced with `data-agility-nested-listitem`
+rather than left alongside it.
+
 ## How it works
 
 1. **Registry parsing** - resolves each registered module name to its component file.

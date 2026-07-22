@@ -555,13 +555,16 @@ function nearestEnclosingFunction(path) {
     return null;
 }
 /**
- * Finds the JSX root(s) a function actually returns, so `data-agility-component` can be
+ * Finds the JSX root(s) a function actually returns, so a component-root attribute can be
  * placed on them. Handles both a block body (`function() { ...; return <div/> }` - may
  * have several early-return branches) and a concise arrow body (`() => (<div/>)`, where
  * the body IS the returned JSX directly - there's no ReturnStatement node to find at
- * all). Used for both the top-level component function and each list-item callback.
+ * all). Used for both the top-level component function (checking `data-agility-component`)
+ * and each list-item callback (checking `data-agility-nested-listitem`, since a list item
+ * is never its own page module and is decorated with that instead) - `decorationAttr`
+ * selects which.
  */
-function findFunctionJsxRoots(root, fnPath, declaredAtLine) {
+function findFunctionJsxRoots(root, fnPath, declaredAtLine, decorationAttr = "data-agility-component") {
     const roots = [];
     const fnNode = fnPath.node;
     const body = fnNode.body;
@@ -569,7 +572,7 @@ function findFunctionJsxRoots(root, fnPath, declaredAtLine) {
         if (!arg)
             return;
         if (arg.type === "JSXElement") {
-            roots.push({ path: argPath, alreadyDecorated: hasAttribute(arg, "data-agility-component") });
+            roots.push({ path: argPath, alreadyDecorated: hasAttribute(arg, decorationAttr) });
         }
         else if (arg.type === "JSXFragment") {
             const children = arg.children ?? [];
@@ -578,7 +581,7 @@ function findFunctionJsxRoots(root, fnPath, declaredAtLine) {
                 const idx = children.indexOf(elementChildren[0]);
                 roots.push({
                     path: argPath.get("children").get(idx),
-                    alreadyDecorated: hasAttribute(elementChildren[0], "data-agility-component"),
+                    alreadyDecorated: hasAttribute(elementChildren[0], decorationAttr),
                 });
             }
         }
@@ -972,7 +975,10 @@ function analyzeListScopes(root, scopeBody, scopeFnNode, getContentListNames, re
         fieldValueBindings.push(...findDerivedFieldValueBindings(root, callbackBody, fieldRootMatchers));
         const usagesByField = collectFieldUsages(root, callbackBody, fieldRootMatchers, fieldValueBindings);
         const fields = placeFields(root, callbackBody, usagesByField, schemaFieldNames, referenceCallNames);
-        const componentRoots = findFunctionJsxRoots(root, match.callback);
+        // list items are decorated with data-agility-nested-listitem, not
+        // data-agility-component - a list item has no per-instance container of its own,
+        // so "already decorated" is judged by the former, not the latter.
+        const componentRoots = findFunctionJsxRoots(root, match.callback, undefined, "data-agility-nested-listitem");
         const nestedLists = analyzeListScopes(root, callbackBody, callbackNode, getContentListNames, referenceCallNames, schemaFieldNames);
         return { label: match.label, contentIdExpression, componentRoots, fields, nestedLists };
     });

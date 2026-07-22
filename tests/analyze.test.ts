@@ -598,7 +598,7 @@ describe("list scopes (getContentList + .map())", () => {
 				return (
 					<div id={\`\${contentID}\`}>
 						{blocks.map((block) => (
-							<div key={block.contentID} data-agility-component={block.contentID}>
+							<div key={block.contentID} data-agility-nested-listitem={block.contentID}>
 								<h4 data-agility-field="title">{block.fields.title}</h4>
 							</div>
 						))}
