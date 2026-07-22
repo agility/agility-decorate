@@ -165,3 +165,29 @@ reliably install devDependencies before running lifecycle scripts, so a
 build-on-install step can't be trusted for a global git install. **After
 changing anything in `src/`, run `npm run build` and commit the updated
 `dist/` before pushing.**
+
+## Deployment
+
+Releases are published to npm automatically via GitHub Actions
+(`.github/workflows/npm-publish.yml`) whenever a `v*` tag is pushed.
+
+**Steps:**
+
+1. Bump `version` in `package.json`, commit it, and merge to `main`.
+2. Tag that commit and push the tag:
+
+   ```bash
+   git checkout main && git pull
+   git tag v0.1.0
+   git push origin v0.1.0
+   ```
+
+The workflow verifies the tag matches `package.json`'s version, builds
+(`npm run build`), and runs `npm publish --access public`. A version with a
+prerelease suffix (e.g. `0.1.0-beta.5`) publishes under that npm dist-tag
+instead of `latest`.
+
+> **Auth:** publishing uses npm's [Trusted Publishing](https://docs.npmjs.com/trusted-publishers)
+> (OIDC) - there's no `NPM_TOKEN` secret to manage. Configure a Trusted
+> Publisher on npmjs.com for `@agility/decorate` pointing at this repo and
+> `.github/workflows/npm-publish.yml`.
