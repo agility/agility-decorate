@@ -17,6 +17,7 @@ function decorate(source: string) {
 }
 
 const IMPORT_GET_CONTENT_ITEM = `import { getContentItem } from "lib/cms/getContentItem"`;
+const IMPORT_GET_CONTENT_LIST = `import { getContentList } from "lib/cms/getContentList"`;
 
 describe("decorateSource", () => {
 	it("writes data-agility-field as a quoted string literal, not an identifier reference", () => {
@@ -68,5 +69,53 @@ describe("decorateSource", () => {
 		`);
 
 		expect(output).toContain("data-agility-component={dynamicPageItem.contentID}");
+	});
+
+	it("writes data-agility-nested-listitem on a list item root, not data-agility-component", () => {
+		const output = decorate(`
+			${IMPORT_GET_CONTENT_ITEM}
+			${IMPORT_GET_CONTENT_LIST}
+			const X = async ({ module, languageCode }: UnloadedModuleProps) => {
+				const { fields, contentID } = await getContentItem({ contentID: module.contentid, languageCode })
+				const lstLogos = await getContentList({ referenceName: fields.logos.referencename, languageCode })
+				const logos = lstLogos.items
+				return (
+					<div data-agility-component={contentID}>
+						{logos.map((item) => (
+							<div key={item.contentID}>{item.fields.name}</div>
+						))}
+					</div>
+				)
+			}
+		`);
+
+		expect(output).toContain("data-agility-nested-listitem={item.contentID}");
+		expect(output).not.toMatch(/<div key=\{item\.contentID\} data-agility-component/);
+	});
+
+	it("replaces a stale data-agility-component on a list item root with data-agility-nested-listitem", () => {
+		const output = decorate(`
+			${IMPORT_GET_CONTENT_ITEM}
+			${IMPORT_GET_CONTENT_LIST}
+			const X = async ({ module, languageCode }: UnloadedModuleProps) => {
+				const { fields, contentID } = await getContentItem({ contentID: module.contentid, languageCode })
+				const lstLogos = await getContentList({ referenceName: fields.logos.referencename, languageCode })
+				const logos = lstLogos.items
+				return (
+					<div data-agility-component={contentID}>
+						{logos.map((item) => (
+							<div key={item.contentID} data-agility-component={item.contentID}>{item.fields.name}</div>
+						))}
+					</div>
+				)
+			}
+		`);
+
+		// Regression test: a list item can never be its own page module, so a plain
+		// data-agility-component left by an older decoration pass must be migrated away,
+		// not left alongside data-agility-nested-listitem (which would leave Web Studio
+		// routing clicks through the broken single-item route instead of the nested one).
+		expect(output).not.toContain("data-agility-component={item.contentID}");
+		expect(output).toContain("data-agility-nested-listitem={item.contentID}");
 	});
 });

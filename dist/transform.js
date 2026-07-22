@@ -22,6 +22,29 @@ function applyComponentRoots(roots, contentIdExpression) {
     }
     return added;
 }
+/**
+ * A list item is never its own page module - it has no per-instance container of its
+ * own - so it's tagged with `data-agility-nested-listitem` (the item's own contentID)
+ * instead of `data-agility-component`. Web Studio resolves the item's ContentView from
+ * this same contentID (the lookup already works for any content item, not just a
+ * module's own) and appends the contentID again as a `listitem-` route segment. Also
+ * strips a stale `data-agility-component` left by an older decoration pass, which would
+ * otherwise keep routing clicks through the single-item route instead of the nested one.
+ */
+function applyNestedListItemRoots(roots, itemContentIdExpression) {
+    let added = 0;
+    for (const root of roots) {
+        if (root.alreadyDecorated)
+            continue;
+        const openingElement = root.path.node.openingElement;
+        openingElement.attributes = openingElement.attributes.filter(
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        (a) => !(a.type === "JSXAttribute" && a.name?.name === "data-agility-component"));
+        openingElement.attributes.push(buildExpressionAttribute("data-agility-nested-listitem", itemContentIdExpression));
+        added++;
+    }
+    return added;
+}
 function applyFieldPlacements(fields) {
     let added = 0;
     for (const field of fields) {
@@ -45,7 +68,7 @@ function applyFieldPlacements(fields) {
 }
 /** Recurses into nested list scopes (a list item may itself contain another list). */
 function applyListScope(scope) {
-    let componentAttributesAdded = applyComponentRoots(scope.componentRoots, scope.contentIdExpression);
+    let componentAttributesAdded = applyNestedListItemRoots(scope.componentRoots, scope.contentIdExpression);
     let fieldAttributesAdded = applyFieldPlacements(scope.fields);
     for (const nested of scope.nestedLists) {
         const counts = applyListScope(nested);
