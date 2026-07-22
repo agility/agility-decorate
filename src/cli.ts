@@ -22,7 +22,7 @@ const { version } = JSON.parse(readFileSync(resolve(packageDir, "../package.json
 const program = new Command();
 
 program
-	.name("agility-decorate")
+	.name("agility-decor")
 	.description("Auto-decorate an Agility CMS Next.js site with data-agility-* Web Studio attributes.")
 	.version(version);
 
