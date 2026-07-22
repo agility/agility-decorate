@@ -1,6 +1,11 @@
 import { j } from "./parser.js";
 import type { ComponentAnalysis, ComponentRoot, FieldPlacement, ListScope } from "./types.js";
 
+function isAgilityAttribute(attr: any): boolean {
+	const name = attr?.name?.name;
+	return attr?.type === "JSXAttribute" && typeof name === "string" && name.startsWith("data-agility-");
+}
+
 function buildBooleanAttribute(name: string) {
 	return j.jsxAttribute(j.jsxIdentifier(name));
 }
@@ -100,4 +105,25 @@ export function decorateSource(analysis: ComponentAnalysis): { source: string; c
 	const counts = applyDecorations(analysis);
 	if (!analysis.rootCollection) return { source: "", ...counts };
 	return { source: analysis.rootCollection.toSource(), ...counts };
+}
+
+/**
+ * Strips every data-agility-* JSX attribute out of `source` - the inverse of
+ * `decorateSource`. Operates on raw source directly (no ComponentAnalysis/registry
+ * needed) since removing attributes doesn't depend on resolving which field is which.
+ */
+export function clearSource(source: string): { source: string; attributesRemoved: number } {
+	const root = j(source);
+	let attributesRemoved = 0;
+
+	root.find(j.JSXOpeningElement).forEach((path) => {
+		const attributes = path.node.attributes ?? [];
+		const before = attributes.length;
+		// eslint-disable-next-line @typescript-eslint/no-explicit-any
+		path.node.attributes = attributes.filter((a: any) => !isAgilityAttribute(a));
+		attributesRemoved += before - path.node.attributes.length;
+	});
+
+	if (attributesRemoved === 0) return { source, attributesRemoved: 0 };
+	return { source: root.toSource(), attributesRemoved };
 }

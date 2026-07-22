@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { analyzeComponentFile } from "../src/analyze.js";
-import { decorateSource } from "../src/transform.js";
+import { clearSource, decorateSource } from "../src/transform.js";
 import { writeTempComponent } from "./test-utils.js";
 
 let cleanup: (() => void) | null = null;
@@ -68,5 +68,64 @@ describe("decorateSource", () => {
 		`);
 
 		expect(output).toContain("data-agility-component={dynamicPageItem.contentID}");
+	});
+});
+
+describe("clearSource", () => {
+	it("removes a data-agility-component expression attribute", () => {
+		const { source, attributesRemoved } = clearSource(`
+			const X = () => <div data-agility-component={contentID}><h1>{fields.title}</h1></div>
+		`);
+
+		expect(source).not.toContain("data-agility-component");
+		expect(attributesRemoved).toBe(1);
+	});
+
+	it("removes a data-agility-field string attribute", () => {
+		const { source, attributesRemoved } = clearSource(`
+			const X = () => <div><h1 data-agility-field="title">{fields.title}</h1></div>
+		`);
+
+		expect(source).not.toContain("data-agility-field");
+		expect(attributesRemoved).toBe(1);
+	});
+
+	it("removes a bare boolean data-agility-html attribute", () => {
+		const { source, attributesRemoved } = clearSource(`
+			const X = () => <div data-agility-field="body" data-agility-html dangerouslySetInnerHTML={renderHTML(fields.body)} />
+		`);
+
+		expect(source).not.toContain("data-agility-html");
+		expect(source).not.toContain("data-agility-field");
+		expect(attributesRemoved).toBe(2);
+	});
+
+	it("removes a data-agility-nested-listitem attribute", () => {
+		const { source, attributesRemoved } = clearSource(`
+			const X = () => <div data-agility-nested-listitem={item.contentID}>{item.fields.name}</div>
+		`);
+
+		expect(source).not.toContain("data-agility-nested-listitem");
+		expect(attributesRemoved).toBe(1);
+	});
+
+	it("leaves non-agility attributes untouched", () => {
+		const { source, attributesRemoved } = clearSource(`
+			const X = () => <div className="wrapper" data-agility-component={contentID} id="hero"><h1>{fields.title}</h1></div>
+		`);
+
+		expect(source).toContain('className="wrapper"');
+		expect(source).toContain('id="hero"');
+		expect(attributesRemoved).toBe(1);
+	});
+
+	it("is a no-op and returns the original source unchanged when nothing is decorated", () => {
+		const original = `
+			const X = () => <div className="wrapper"><h1>{fields.title}</h1></div>
+		`;
+		const { source, attributesRemoved } = clearSource(original);
+
+		expect(source).toBe(original);
+		expect(attributesRemoved).toBe(0);
 	});
 });
