@@ -20,6 +20,33 @@ const IMPORT_GET_CONTENT_ITEM = `import { getContentItem } from "lib/cms/getCont
 const IMPORT_GET_CONTENT_LIST = `import { getContentList } from "lib/cms/getContentList"`;
 
 describe("decorateSource", () => {
+	it("decorates defaulted locals with the original field names", () => {
+		const output = decorate(`
+			${IMPORT_GET_CONTENT_ITEM}
+			const X = async ({ module }: UnloadedModuleProps) => {
+				const { fields, contentID } = await getContentItem({ contentID: module.contentid })
+				const { filterLabel = "All", title: heading = fallback } = fields
+				return <div><h1>{heading}</h1><p>{filterLabel}</p></div>
+			}
+		`);
+
+		expect(output).toContain('<h1 data-agility-field="title">');
+		expect(output).toContain('<p data-agility-field="filterLabel">');
+		expect(output).not.toContain('data-agility-field="fallback"');
+	});
+
+	it("tracks a defaulted alias inside a nested fields pattern", () => {
+		const output = decorate(`
+			${IMPORT_GET_CONTENT_ITEM}
+			const X = async ({ module }: UnloadedModuleProps) => {
+				const { fields: { title: heading = "Untitled" }, contentID } = await getContentItem({ contentID: module.contentid })
+				return <div><h1>{heading}</h1></div>
+			}
+		`);
+
+		expect(output).toContain('<h1 data-agility-field="title">');
+	});
+
 	it("writes data-agility-field as a quoted string literal, not an identifier reference", () => {
 		const output = decorate(`
 			${IMPORT_GET_CONTENT_ITEM}
