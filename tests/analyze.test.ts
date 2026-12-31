@@ -94,6 +94,22 @@ describe("unloaded-getContentItem pattern", () => {
 		expect(tagName(title!.targetPaths![0])).toBe("h1");
 	});
 
+	it("reports a defaulted field passed to a helper without counting its declaration as a use", () => {
+		const analysis = analyze(`
+			${IMPORT_GET_CONTENT_ITEM}
+			const X = async ({ module }: UnloadedModuleProps) => {
+				const { fields, contentID } = await getContentItem({ contentID: module.contentid })
+				const { link: href = "/" } = fields
+				const renderLink = (url) => <a href={url}>go</a>
+				return <div>{renderLink(href)}</div>
+			}
+		`);
+
+		const link = analysis.fields.find((f) => f.fieldName === "link");
+		expect(link?.status).toBe("unresolved");
+		expect(link?.usages).toHaveLength(1);
+	});
+
 	it("tracks fields destructured individually out of the fields object in a later statement", () => {
 		// `const { title } = fields` used as a bare identifier afterwards, rather than
 		// referencing `fields.title` directly.

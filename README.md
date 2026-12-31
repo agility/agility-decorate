@@ -31,8 +31,8 @@ Or, once published to the npm registry:
 npm install -g @agility/decorate
 ```
 
-Either way, `npm install` triggers a build (`prepare` script) that compiles the
-TypeScript to `dist/` and wires up the `ag-decor` binary.
+Both installs use the compiled CLI in `dist/`. npm links `ag-decor` to
+`dist/cli.js`; no TypeScript build runs during installation.
 
 To work on the tool itself instead of just using it:
 

@@ -78,8 +78,9 @@ function objectPatternPropertyLocalName(prop) {
     const keyName = key.type === "Identifier" ? key.name : key.type === "StringLiteral" ? key.value : null;
     if (!keyName)
         return null;
-    if (prop.value.type === "Identifier")
-        return { keyName, localName: prop.value.name };
+    const binding = prop.value.type === "AssignmentPattern" ? prop.value.left : prop.value;
+    if (binding.type === "Identifier")
+        return { keyName, localName: binding.name };
     return null; // nested pattern - handled by caller
 }
 /**
@@ -224,20 +225,18 @@ function bindingsFromFieldsPattern(pattern) {
     for (const prop of pattern.properties ?? []) {
         if (prop.type === "RestElement" || prop.type === "SpreadPropertyPattern")
             continue;
-        const key = prop.key;
-        const keyName = key?.type === "Identifier" ? key.name : key?.type === "StringLiteral" ? key.value : null;
-        if (!keyName)
-            continue;
-        if (prop.value.type === "Identifier") {
+        const parsed = objectPatternPropertyLocalName(prop);
+        if (parsed) {
+            const { keyName, localName } = parsed;
             // `fields`/`contentID` are the container bindings themselves, handled separately -
             // they are never field *values* even though they appear as plain identifiers here.
             if (keyName === "contentID" || keyName === "contentid")
                 continue;
             if (keyName === "fields") {
-                bindings.push({ kind: "fieldsObject", localName: prop.value.name });
+                bindings.push({ kind: "fieldsObject", localName });
                 continue;
             }
-            bindings.push({ kind: "fieldValue", localName: prop.value.name, fieldName: keyName });
+            bindings.push({ kind: "fieldValue", localName, fieldName: keyName });
         }
         else if (prop.value.type === "ObjectPattern") {
             // nested: `fields: { textblob }` - each grandchild property is itself a field
@@ -360,9 +359,10 @@ function isBindingDeclarationSite(path) {
         // Identifier nodes - `key` and `value` - that both name the same binding, so
         // either one occurring here is a declaration site, not a usage.
         (parent.value === path.node || (parent.shorthand && parent.key === path.node));
+    const isDefaultBinding = parent.type === "AssignmentPattern" && parent.left === path.node;
     const isPatternItself = parent.type === "ObjectPattern" || parent.type === "ArrayPattern";
     const isVariableDeclaratorId = parent.type === "VariableDeclarator" && parent.id === path.node;
-    return inDestructureProperty || isPatternItself || isVariableDeclaratorId;
+    return inDestructureProperty || isDefaultBinding || isPatternItself || isVariableDeclaratorId;
 }
 const PROPERTY_KEY_PARENT_TYPES = new Set(["ObjectProperty", "Property", "TSPropertySignature", "TSMethodSignature", "ClassProperty", "PropertyDefinition"]);
 /**
@@ -381,6 +381,8 @@ function isPropertyKeyNode(path) {
     const parent = path.parentPath?.node;
     if (!parent)
         return false;
+    if (parent.type === "JSXAttribute")
+        return parent.name === path.node;
     return PROPERTY_KEY_PARENT_TYPES.has(parent.type) && parent.key === path.node;
 }
 /**
